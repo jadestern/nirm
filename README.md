@@ -25,6 +25,8 @@ cargo run --release
 ```
 
 - 시작 로그의 `WAYLAND_DISPLAY` 값은 중첩 세션이 자동으로 선택한 소켓이다.
+- 기본 앱은 Ghostty다. 앱에 인자를 전달하려면 `cargo run --release -- ghostty --gtk-single-instance=false`처럼 실행한다.
+- 바깥 창을 닫으면 컴포지터가 먼저 종료되어 Ghostty에 연결 종료 메시지가 표시될 수 있다.
 
 ### NIRM Desktop 방향
 

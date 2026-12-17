@@ -11,7 +11,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::Display;
 use smithay::utils::{Rectangle, Transform};
-use tracing::info;
+use tracing::{error, info};
 
 use crate::state::{CalloopData, NirmState};
 
@@ -66,6 +66,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "NIRM compositor listening on WAYLAND_DISPLAY={}",
         socket_name.to_string_lossy()
     );
+
+    // Spawn ghostty (or user-provided command) inside the nested compositor
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (program, prog_args) = if args.is_empty() {
+        ("ghostty".to_string(), vec![])
+    } else {
+        (args[0].clone(), args[1..].to_vec())
+    };
+
+    info!("Spawning client: {program} {:?}", prog_args);
+    if let Err(err) = std::process::Command::new(&program)
+        .args(&prog_args)
+        .env("WAYLAND_DISPLAY", &socket_name)
+        .env_remove("DISPLAY")
+        .spawn()
+    {
+        error!("Failed to spawn {program}: {err}");
+    }
 
     let start_time = std::time::Instant::now();
     let loop_signal = event_loop.get_signal();
