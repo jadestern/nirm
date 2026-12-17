@@ -1,3 +1,5 @@
+mod apps;
+mod arrangement;
 mod handlers;
 mod input;
 mod ipc;
@@ -45,7 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<NirmState> = Display::new()?;
     let display_handle = display.handle();
 
-    let state = NirmState::new(&mut event_loop, display);
+    let mut state = NirmState::new(&mut event_loop, display);
+    state.apps = apps::catalog()?;
     let mut data = CalloopData {
         state,
         ipc: Default::default(),
@@ -103,6 +106,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     command
         .env("WAYLAND_DISPLAY", &socket_name)
+        .env("GSK_RENDERER", "cairo")
         .env("NIRM_SOCKET", &ipc_path)
         .env_remove("DISPLAY");
     for _ in 0..if split { 2 } else { 1 } {

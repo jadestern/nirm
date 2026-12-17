@@ -15,12 +15,15 @@ pub fn window_id(window: &Window) -> WindowId {
 }
 
 // Split at integer boundaries so that an odd output width loses no pixels.
-fn column(area: Rectangle<i32, Logical>, index: usize, count: usize) -> Rectangle<i32, Logical> {
-    let edge = |i: usize| (area.size.w as i64 * i as i64 / count as i64) as i32;
-    let left = edge(index);
+fn column(
+    area: Rectangle<i32, Logical>,
+    (start, end, count): (i32, i32, i32),
+) -> Rectangle<i32, Logical> {
+    let edge = |i: i32| (area.size.w as i64 * i as i64 / count as i64) as i32;
+    let left = edge(start);
     Rectangle::new(
         (area.loc.x + left, area.loc.y).into(),
-        ((edge(index + 1) - left).max(1), area.size.h.max(1)).into(),
+        ((edge(end) - left).max(1), area.size.h.max(1)).into(),
     )
 }
 
@@ -28,8 +31,28 @@ impl NirmState {
     // Space iterates in stacking order, which changes on every click.
     pub fn ordered_windows(&self) -> Vec<Window> {
         let mut windows: Vec<_> = self.space.elements().cloned().collect();
-        windows.sort_by_key(window_id);
+        windows.sort_by_key(|w| self.arrangement.index(window_id(w).0));
         windows
+    }
+
+    pub fn client_layout(
+        &mut self,
+        top: smithay::wayland::shell::xdg::ToplevelSurface,
+        change: crate::arrangement::Change,
+    ) {
+        let window = self
+            .ordered_windows()
+            .into_iter()
+            .find(|w| w.toplevel() == Some(&top));
+        if let Some(w) = window {
+            if self.arrangement.change(window_id(&w).0, change).is_ok() {
+                self.relayout();
+                if self.arrangement.expanded() == Some(window_id(&w).0) {
+                    self.focus_window(Some(&w), smithay::utils::SERIAL_COUNTER.next_serial());
+                }
+            }
+        }
+        top.send_configure();
     }
 
     pub fn relayout(&mut self) {
@@ -44,18 +67,40 @@ impl NirmState {
         };
         let windows = self.ordered_windows();
         for (index, window) in windows.iter().enumerate() {
-            let tile = column(area, index, windows.len());
+            let id = window_id(window).0;
+            let expanded = self.arrangement.expanded();
+            let mut tile = column(area, self.arrangement.edges(index));
+            if expanded == Some(id) {
+                tile = area;
+            } else if expanded.is_some() {
+                // Keep covered clients mapped, but outside both rendering and hit testing.
+                tile.loc.x += area.size.w;
+            }
             self.space.map_element(window.clone(), tile.loc, false);
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|state| {
                     state.size = Some(tile.size);
+                    for (flag, active) in [
+                        (State::Fullscreen, self.arrangement.fullscreen == Some(id)),
+                        (State::Maximized, self.arrangement.maximized == Some(id)),
+                    ] {
+                        if active {
+                            state.states.set(flag);
+                        } else {
+                            state.states.unset(flag);
+                        }
+                    }
                     for edge in [
                         State::TiledLeft,
                         State::TiledRight,
                         State::TiledTop,
                         State::TiledBottom,
                     ] {
-                        state.states.set(edge);
+                        if expanded == Some(id) {
+                            state.states.unset(edge);
+                        } else {
+                            state.states.set(edge);
+                        }
                     }
                 });
                 // Send the first configure only after the initial surface commit.
@@ -70,6 +115,13 @@ impl NirmState {
         // A click on the current window also supersedes a pending command.
         self.revision += 1;
         if let Some(window) = window {
+            let id = window_id(window).0;
+            if self.arrangement.expanded().is_some_and(|other| other != id) {
+                let _ = self
+                    .arrangement
+                    .change(id, crate::arrangement::Change::Restore);
+                self.relayout();
+            }
             self.space.raise_element(window, true);
         }
         for top in self.space.elements().filter_map(Window::toplevel) {
@@ -93,7 +145,7 @@ mod tests {
     #[test]
     fn single_window_uses_whole_output() {
         let area = Rectangle::new((20, 12).into(), (1253, 768).into());
-        assert_eq!(column(area, 0, 1), area);
+        assert_eq!(column(area, (0, 1, 1)), area);
     }
 
     #[test]
@@ -103,10 +155,10 @@ mod tests {
             for count in 2..=5 {
                 let mut x = area.loc.x;
                 for index in 0..count {
-                    let tile = column(area, index, count);
+                    let tile = column(area, (index, index + 1, count));
                     assert_eq!(tile.loc, (x, area.loc.y).into());
                     assert_eq!(tile.size.h, area.size.h);
-                    assert!((tile.size.w - width / count as i32).abs() <= 1);
+                    assert!((tile.size.w - width / count).abs() <= 1);
                     x += tile.size.w;
                 }
                 assert_eq!(x, area.loc.x + width);

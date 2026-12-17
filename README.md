@@ -205,3 +205,9 @@ bash scripts/box down
 긴급 종료: `bash scripts/box kill`. 기본값은 `NIRM_MEMORY=4G`,
 `NIRM_CPU=200%`, `NIRM_GPU=/dev/dri/renderD128`. HOME은 일회성이며
 네트워크는 분리된다. 뷰어만 별도 Unix 소켓에 연결한다.
+
+### 일반 창 제어 IPC
+
+`status` 결과의 `screen`은 중첩 출력 크기이고 `windows`의 `column`은 왼쪽부터 1로 시작한다. `visible`, `fullscreen`, `maximized`로 확장 상태를 확인한다. 같은 세션의 최신 `guard`와 창 ID를 넣어 `{"op":"act","id":2,"guard":{"session":123,"revision":4},"action":{"kind":"layout","change":"fullscreen"}}`처럼 호출한다. 이동은 좌우 열 교환, 크기 조절은 인접 열과의 너비 교환이다. `unfullscreen`은 이전 최대화 상태를 보존하고 `restore`는 타일로 돌아간다. 창 닫기는 클라이언트에 정상 종료를 요청한다.
+
+`launch`는 등록된 앱 이름만 받는다. 기본값은 `ghostty`, `editor`(Ghostty 안의 nano), `firefox`(중첩 전용 프로필)다. 컴포지터 시작 전에 `NIRM_APPS='{"demo":["zenity","--entry"]}'`처럼 앱 이름과 인자 배열을 추가할 수 있다. 독립 Wayland 인스턴스를 지원하는 프로그램을 지정한다. GTK 앱은 중첩 환경의 Vulkan 호환성 문제를 피하도록 Cairo를 사용한다.

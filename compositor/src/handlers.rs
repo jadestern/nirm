@@ -131,6 +131,7 @@ impl XdgShellHandler for NirmState {
         window
             .user_data()
             .insert_if_missing(|| crate::layout::WindowId(self.last_window_id));
+        self.arrangement.insert(self.last_window_id);
         self.space.map_element(window.clone(), (0, 0), true);
         self.relayout();
         self.focus_window(Some(&window), smithay::utils::SERIAL_COUNTER.next_serial());
@@ -143,6 +144,7 @@ impl XdgShellHandler for NirmState {
             .find(|w| w.toplevel() == Some(&surface))
             .cloned();
         if let Some(window) = removed {
+            self.arrangement.remove(crate::layout::window_id(&window).0);
             self.space.unmap_elem(&window);
             let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
             let next = self
@@ -154,6 +156,23 @@ impl XdgShellHandler for NirmState {
             self.relayout();
             self.focus_window(next.as_ref(), smithay::utils::SERIAL_COUNTER.next_serial());
         }
+    }
+
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+    ) {
+        self.client_layout(surface, crate::arrangement::Change::Fullscreen);
+    }
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.client_layout(surface, crate::arrangement::Change::Unfullscreen);
+    }
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.client_layout(surface, crate::arrangement::Change::Maximize);
+    }
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.client_layout(surface, crate::arrangement::Change::Unmaximize);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {

@@ -27,6 +27,8 @@ pub struct NirmState {
 
     pub host_focused: bool,
     pub revision: u64,
+    pub apps: crate::apps::Catalog,
+    pub arrangement: crate::arrangement::Arrangement,
     pub last_window_id: u64,
     pub space: Space<Window>,
     pub popups: PopupManager,
@@ -65,6 +67,8 @@ impl NirmState {
             display_handle,
             host_focused: false,
             revision: 0,
+            apps: Default::default(),
+            arrangement: Default::default(),
             last_window_id: 0,
             space: Space::default(),
             popups: PopupManager::default(),

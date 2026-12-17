@@ -51,6 +51,10 @@ fn windows(state: &NirmState) -> Value {
             "id": window_id(&window).0,
             "app_id": app_id,
             "title": title,
+            "column": state.arrangement.index(window_id(&window).0) + 1,
+            "maximized": state.arrangement.maximized == Some(window_id(&window).0),
+            "fullscreen": state.arrangement.fullscreen == Some(window_id(&window).0),
+            "visible": state.arrangement.expanded().is_none_or(|id| id == window_id(&window).0),
             "focused": focus.as_ref() == Some(surface),
             "x": pos.x, "y": pos.y, "width": size.w, "height": size.h,
         }));
@@ -70,8 +74,51 @@ struct Guard {
 enum Request {
     Windows,
     Status,
-    Focus { id: u64, guard: Option<Guard> },
-    Click { id: u64, guard: Guard },
+    Focus {
+        id: u64,
+        guard: Option<Guard>,
+    },
+    Click {
+        id: u64,
+        guard: Guard,
+    },
+    Launch {
+        app: String,
+        guard: Guard,
+    },
+    Act {
+        id: u64,
+        guard: Guard,
+        action: Action,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Action {
+    Layout { change: crate::arrangement::Change },
+    Close { confirm: bool },
+}
+
+fn act(state: &mut NirmState, id: u64, action: Action) -> Result<Value, &'static str> {
+    let window = state
+        .ordered_windows()
+        .into_iter()
+        .find(|w| window_id(w).0 == id)
+        .ok_or("Unknown window")?;
+    match action {
+        Action::Layout { change } => {
+            state.arrangement.change(id, change)?;
+            state.relayout();
+            state.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+        }
+        Action::Close { confirm: true } => {
+            window.toplevel().ok_or("No toplevel")?.send_close();
+            state.revision += 1;
+        }
+        Action::Close { .. } => return Err("Confirm close first"),
+    }
+    Ok(json!({"id": id, "revision": state.revision}))
 }
 
 fn handle(state: &mut NirmState, request: Request) -> Value {
@@ -82,22 +129,30 @@ fn handle(state: &mut NirmState, request: Request) -> Value {
     match request {
         Request::Windows => windows(state),
         Request::Status => json!({
+            "apps": state.apps.keys().collect::<Vec<_>>(),
+            "screen": state.space.outputs().next().and_then(|o| state.space.output_geometry(o))
+                .map(|area| [area.size.w,area.size.h]),
             "guard": current, "host_focused": state.host_focused,
             "closing": state.lifecycle.closing(), "windows": windows(state),
         }),
-        Request::Click { id, guard } => {
+        Request::Launch { app, guard } => {
+            if state.lifecycle.closing() || !state.host_focused || guard != current {
+                return json!({"error":"Session or focus changed"});
+            }
+            match state.launch(&app) {
+                Ok(pid) => json!({"pid":pid}),
+                Err(error) => json!({"error":error}),
+            }
+        }
+        Request::Act { id, guard, action } => {
             if state.lifecycle.closing() || !state.host_focused || guard != current {
                 return json!({"error": "Session or focus changed"});
             }
-            let snapshot = windows(state);
-            let rows = snapshot.as_array().unwrap();
-            if rows.len() != 2
-                || rows[0]["x"] == rows[1]["x"]
-                || rows
-                    .iter()
-                    .any(|row| row["app_id"] != "com.mitchellh.ghostty")
-            {
-                return json!({"error": "Expected two Ghostty windows"});
+            act(state, id, action).unwrap_or_else(|error| json!({"error":error}))
+        }
+        Request::Click { id, guard } => {
+            if state.lifecycle.closing() || !state.host_focused || guard != current {
+                return json!({"error": "Session or focus changed"});
             }
             let target = state
                 .ordered_windows()
