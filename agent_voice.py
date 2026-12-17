@@ -37,6 +37,7 @@ def stop_dictation():
 
 
 SIDES = {"left": "왼쪽", "right": "오른쪽"}
+COMMANDS = {f"{action}-{side}" for action in ("focus", "click") for side in SIDES}
 TERMINAL = r"(?:ghostty|고스티|고스트티|고스티티|터미널)"
 
 
@@ -48,6 +49,8 @@ def intent(text):
         rest = words[len(prefix):]
         if re.fullmatch(rf"(?:{TERMINAL}로|창으로|으로)(?:옮겨|이동해)(?:줘|주세요)?|(?:창)?으로이동", rest):
             return f"focus-{side}"
+        if re.fullmatch(rf"(?:{TERMINAL}|창)(?:을|를)?(?:한번)?클릭(?:해(?:줘|주세요)?)?", rest):
+            return f"click-{side}"
     return "unknown"
 
 
@@ -75,19 +78,25 @@ def check_session(session):
 
 def execute(session, command):
     action, _, side = command.partition("-")
-    if action != "focus" or side not in SIDES:
+    if command not in COMMANDS:
         raise Cancelled("명령을 인식하지 못했습니다. “왼쪽으로 이동”이라고 말해 보세요", "unknown")
     check_session(session)
     path, before = session
     target = target_window(before, side)
-    if target["focused"]:
+    if action == "focus" and target["focused"]:
         return f"이미 {SIDES[side]} Ghostty가 선택돼 있습니다"
-    request(path, action, id=target["id"], guard=before["guard"])
+    reply = request(path, action, id=target["id"], guard=before["guard"])
+    if action == "click":
+        center = (target["x"] + target["width"] // 2, target["y"] + target["height"] // 2)
+        if reply != dict(id=target["id"], x=center[0], y=center[1]):
+            raise Cancelled("클릭 지점을 확인할 수 없습니다", "unverified")
     after = focused()
     if (not after or after[0] != path
             or after[1]["guard"]["session"] != before["guard"]["session"]
             or layout(before) != layout(after[1]) or not target_window(after[1], side)["focused"]):
         raise Cancelled("포커스 이동 결과를 확인할 수 없습니다", "unverified")
+    if action == "click":
+        return f"{SIDES[side]} Ghostty 가운데를 클릭했습니다"
     return f"{SIDES[side]} Ghostty로 포커스를 옮겼습니다"
 
 
@@ -182,12 +191,12 @@ def main():
             stop_dictation()
             target_window(session[1], "left")
             command = recognize(session, turn)
-            if command in {"focus-left", "focus-right"}:
+            if command in COMMANDS:
                 turn.command = command
                 turn.mark("action")
             message = execute(session, command)
             target = target_window(session[1], command.split("-")[1])
-            outcome = "noop" if target["focused"] else "success"
+            outcome = "noop" if command.startswith("focus-") and target["focused"] else "success"
     except Cancelled as exc:
         message, outcome = str(exc), exc.outcome
     except Exception as exc:

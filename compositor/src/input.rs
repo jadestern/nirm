@@ -2,17 +2,69 @@ use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
     KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
 };
+use smithay::desktop::Window;
 use smithay::input::keyboard::{FilterResult, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
-use smithay::utils::SERIAL_COUNTER;
+use smithay::utils::{Clock, Logical, Monotonic, Point, SERIAL_COUNTER};
 
 use crate::state::NirmState;
 
 impl NirmState {
+    // Send a single primary click on our own seat. Restore the logical pointer
+    // before dispatching any physical button events from the host.
+    pub fn click_center(&mut self, window: &Window) -> Option<Point<f64, Logical>> {
+        let pointer = self.seat.get_pointer()?;
+        let keyboard = self.seat.get_keyboard()?;
+        if pointer.is_grabbed() || keyboard.is_grabbed() || !keyboard.pressed_keys().is_empty() {
+            return None;
+        }
+        let pos = self.space.element_location(window)?;
+        let size = window.geometry().size;
+        let center = Point::from((pos.x + size.w / 2, pos.y + size.h / 2)).to_f64();
+        let (top, _) = self.space.element_under(center)?;
+        let under = self.surface_under(center)?;
+        if top != window || &under.0 != window.toplevel()?.wl_surface() {
+            return None;
+        }
+        let original = pointer.current_location();
+        let time = Clock::<Monotonic>::new().now().as_millis();
+        let motion = |location| MotionEvent {
+            location,
+            time,
+            serial: SERIAL_COUNTER.next_serial(),
+        };
+        pointer.motion(self, Some(under), &motion(center));
+        pointer.frame(self);
+        const BTN_LEFT: u32 = 0x110;
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            let serial = SERIAL_COUNTER.next_serial();
+            if state == ButtonState::Pressed {
+                self.focus_window(Some(window), serial);
+            }
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    button: BTN_LEFT,
+                    state,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+        }
+        let previous = self.surface_under(original);
+        pointer.motion(self, previous, &motion(original));
+        pointer.frame(self);
+        Some(center)
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
+                if event.state() == smithay::backend::input::KeyState::Pressed {
+                    self.revision += 1;
+                }
                 let time = Event::time_msec(&event);
                 let keyboard = self.seat.get_keyboard().unwrap();
 
@@ -83,6 +135,7 @@ impl NirmState {
                 pointer.frame(self);
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.revision += 1;
                 let source = event.source();
                 let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {
                     event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.0

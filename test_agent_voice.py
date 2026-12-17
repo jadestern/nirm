@@ -25,6 +25,26 @@ class Commands(unittest.TestCase):
                      "먼저 왼쪽으로 이동", "왼쪽으로 이동. 그 다음 엔터", "왼쪽으로 이동; exit"):
             self.assertEqual(agent.intent(text), "unknown", text)
 
+    def test_click_needs_explicit_window_and_one_action(self):
+        for text in ("오른쪽 Ghostty 클릭", "오른쪽 고스티 클릭해 줘", "오른쪽 창을 클릭.",
+                     "오른쪽 터미널 한 번 클릭"):
+            self.assertEqual(agent.intent(text), "click-right")
+        self.assertEqual(agent.intent("왼쪽 창 클릭"), "click-left")
+        for text in ("오른쪽 클릭", "왼쪽 창 더블 클릭", "왼쪽 창 클릭하지 마",
+                     "왼쪽 창 클릭 후 오른쪽 창 클릭", "오른쪽 창 두 번 클릭"):
+            self.assertEqual(agent.intent(text), "unknown")
+
+    @patch("agent_voice.request")
+    @patch("agent_voice.focused")
+    def test_click_already_focused_window_once_and_verify_center(self, focused, request):
+        focused.return_value = split()
+        request.return_value = dict(id=4, x=768, y=375)
+        agent.execute(split(), "click-right")
+        request.assert_called_once_with("session.sock", "click", id=4, guard=split()[1]["guard"])
+        request.return_value["x"] = 0
+        with self.assertRaisesRegex(Cancelled, "클릭 지점"):
+            agent.execute(split(), "click-right")
+
     @patch("agent_voice.request")
     @patch("agent_voice.focused")
     def test_right_focus_uses_position_and_not_array_order(self, focused, request):

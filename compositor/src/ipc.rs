@@ -71,6 +71,7 @@ enum Request {
     Windows,
     Status,
     Focus { id: u64, guard: Option<Guard> },
+    Click { id: u64, guard: Guard },
 }
 
 fn handle(state: &mut NirmState, request: Request) -> Value {
@@ -84,6 +85,29 @@ fn handle(state: &mut NirmState, request: Request) -> Value {
             "guard": current, "host_focused": state.host_focused,
             "closing": state.lifecycle.closing(), "windows": windows(state),
         }),
+        Request::Click { id, guard } => {
+            if state.lifecycle.closing() || !state.host_focused || guard != current {
+                return json!({"error": "Session or focus changed"});
+            }
+            let snapshot = windows(state);
+            let rows = snapshot.as_array().unwrap();
+            if rows.len() != 2
+                || rows[0]["x"] == rows[1]["x"]
+                || rows
+                    .iter()
+                    .any(|row| row["app_id"] != "com.mitchellh.ghostty")
+            {
+                return json!({"error": "Expected two Ghostty windows"});
+            }
+            let target = state
+                .ordered_windows()
+                .into_iter()
+                .find(|w| window_id(w).0 == id);
+            match target.and_then(|w| state.click_center(&w)) {
+                Some(point) => json!({"id": id, "x": point.x, "y": point.y}),
+                None => json!({"error": "Target unavailable or seat busy"}),
+            }
+        }
         Request::Focus { id, guard } => {
             if state.lifecycle.closing()
                 || guard.is_some_and(|g| !state.host_focused || g != current)
@@ -247,6 +271,8 @@ mod tests {
         for text in [
             r#"{"op":"focus","id":1,"guard":{"session":7}}"#,
             r#"{"op":"focus","id":1,"revision":2}"#,
+            r#"{"op":"click","id":1}"#,
+            r#"{"op":"click","id":1,"guard":{"session":7,"revision":2},"x":0}"#,
             r#"{"op":"type","text":"abc"}"#,
         ] {
             assert!(serde_json::from_str::<Request>(text).is_err());

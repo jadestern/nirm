@@ -54,6 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (mut backend, winit_evt_loop) = winit::init::<GlesRenderer>()?;
 
+    backend.window().set_title("NIRM");
+
     let mode = Mode {
         size: backend.window_size(),
         refresh: 60_000,
