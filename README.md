@@ -33,9 +33,21 @@ cargo run --release -- --split # Ghostty 두 창
 - `--split`은 시작 앱을 두 번 실행한다. 창은 생성 순서대로 가로로 나뉜다. 창을 클릭하면 위치를 유지하면서 키보드 포커스가 이동한다.
 - 왼쪽과 오른쪽 Ghostty에 각각 `echo left`, `echo right`를 입력한다. 한쪽에서 `exit`하면 남은 창이 전체 너비를 차지하고 바로 입력을 받는다.
 
+### 창 상태 조회
+
+`nirm` 실행 중 다른 터미널에서 저장소의 `compositor/`로 이동해 조회한다.
+
+```sh
+./target/release/nirm msg windows
+```
+
+- 결과는 왼쪽부터 정렬한 JSON 배열이다. 창마다 세션 내 고유 `id`, `app_id`, `title`, 키보드 포커스 `focused`, 논리 좌표 `x`, `y`와 `width`, `height`가 나온다. 열린 창이 없으면 `[]`다.
+- 조회는 읽기 전용이다. nirm이 띄운 프로세스는 해당 세션의 `NIRM_SOCKET`을 상속한다. 외부에서 세션이 여러 개 보이면 시작 로그에 표시된 경로로 `NIRM_SOCKET`을 지정한다.
+- `cargo test --locked`로 종료 처리, 배치, 소켓 선택과 CLI를 검사한다. 실제 창 테스트는 `--split`으로 시작하고, 양쪽을 번갈아 클릭한 뒤 같은 명령으로 포커스 이동과 남은 창의 크기를 확인한다.
+
 ### NIRM Desktop 방향
 
-- **이름** — 저장소 `nirm-desktop`, 실행 파일 `nirm`, 제어 명령 `nirm msg ...` (Niri의 `niri msg`처럼).
+- **이름** — 저장소 `nirm`, 실행 파일 `nirm`, 조회 명령 `nirm msg windows`.
 - **화면** — 지금 쓰는 사람 창이 기본 화면. 에이전트는 화면 반반을 차지하지 않고 자기 작업공간/숨은 출력에서 일한다.
   필요할 때만 요약 HUD, 라이브 타일, 승인 카드가 겹쳐 뜬다. Firefox·Netflix 같은 전체 화면·DRM 앱은 침범하지 않는다.
 - **개입** — 에이전트가 막히거나 승인이 필요하면 사용자가 그 에이전트의 방으로 들어가 직접 해결하고,

@@ -1,5 +1,6 @@
 mod handlers;
 mod input;
+mod ipc;
 mod layout;
 mod lifecycle;
 mod state;
@@ -20,6 +21,22 @@ use tracing::info;
 use crate::state::{CalloopData, NirmState};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1).peekable();
+    match args.peek().map(String::as_str) {
+        Some("msg") => {
+            args.next();
+            if args.next().as_deref() != Some("windows") || args.next().is_some() {
+                return Err("Usage: nirm msg windows".into());
+            }
+            return ipc::print_windows();
+        }
+        Some("-h" | "--help") => {
+            println!("nirm [--split] [COMMAND [ARGS...]]\nnirm msg windows");
+            return Ok(());
+        }
+        _ => {}
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -71,7 +88,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         socket_name.to_string_lossy()
     );
 
-    let mut args = std::env::args().skip(1).peekable();
+    let ipc_path = ipc::listen(&mut event_loop, &socket_name.to_string_lossy())?;
+    info!("NIRM_SOCKET={}", ipc_path.display());
+
     let split = args.next_if(|s| s == "--split").is_some();
     let mut command = if let Some(program) = args.next() {
         let mut cmd = std::process::Command::new(program);
@@ -84,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     command
         .env("WAYLAND_DISPLAY", &socket_name)
+        .env("NIRM_SOCKET", &ipc_path)
         .env_remove("DISPLAY");
     for _ in 0..if split { 2 } else { 1 } {
         info!("Spawning client: {:?}", command.get_program());
