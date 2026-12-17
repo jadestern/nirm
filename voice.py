@@ -1,5 +1,6 @@
 """Tray-only dictation. System Qt frontend, isolated CUDA worker."""
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -62,6 +63,21 @@ def restore_clipboard(old, before):
         pass
 
 
+def paste_shortcut():
+    # In XWayland Chromium, wtype's remapped V can arrive as Escape.
+    if os.environ.get("DISPLAY"):
+        try:
+            focus = subprocess.run(
+                ["xdotool", "getwindowfocus", "getwindowclassname"],
+                capture_output=True, timeout=.3,
+            )
+            if focus.returncode == 0 and focus.stdout.strip().lower() == b"chatgpt":
+                return ["xdotool", "key", "ctrl+v"]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return ["wtype", "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]
+
+
 def paste_text(text):
     """Ghostty mangles some Hangul syllables typed through wtype; paste instead."""
     old = None
@@ -74,8 +90,7 @@ def paste_text(text):
         pass
     before = cliphist_ids()
     subprocess.run(["wl-copy"], input=text.encode(), check=True, timeout=2)
-    subprocess.run(["wtype", "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"],
-                   check=True, timeout=2)
+    subprocess.run(paste_shortcut(), check=True, timeout=2)
     def restore():
         time.sleep(.6)
         restore_clipboard(old, before)
@@ -149,7 +164,7 @@ class VoiceTray(QSystemTrayIcon):
         self.summary = QLabel()
         panel.addWidget(self.period)
         panel.addWidget(self.summary)
-        panel.addWidget(QLabel("입력 요청은 wtype 종료 기준 · 확정 시간은 VAD 기준 추정치"))
+        panel.addWidget(QLabel("입력 요청은 붙여넣기 명령 종료 기준 · 확정 시간은 VAD 기준 추정치"))
         self.period.currentIndexChanged.connect(self.refresh)
         self.status("모델 준비 중", "#f9bd53")
         self.show()
