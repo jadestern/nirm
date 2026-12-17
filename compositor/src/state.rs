@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use smithay::desktop::{PopupManager, Space, Window};
-use smithay::input::SeatState;
+use smithay::input::{Seat, SeatState};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
@@ -33,6 +33,8 @@ pub struct NirmState {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<NirmState>,
     pub data_device_state: DataDeviceState,
+
+    pub seat: Seat<Self>,
 }
 
 impl NirmState {
@@ -44,8 +46,12 @@ impl NirmState {
         let xdg_shell_state = XdgShellState::new::<Self>(&display_handle);
         let shm_state = ShmState::new::<Self>(&display_handle, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&display_handle);
-        let seat_state = SeatState::new();
+        let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&display_handle);
+
+        let mut seat: Seat<Self> = seat_state.new_wl_seat(&display_handle, "nirm-seat0");
+        seat.add_keyboard(Default::default(), 200, 25)
+            .expect("Failed to add keyboard to seat");
 
         let socket_name = Self::init_wayland_listener(display, event_loop);
 
@@ -61,6 +67,7 @@ impl NirmState {
             output_manager_state,
             seat_state,
             data_device_state,
+            seat,
         }
     }
 

@@ -1,4 +1,5 @@
 mod handlers;
+mod input;
 mod state;
 
 use std::time::Duration;
@@ -100,6 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None,
                     None,
                 );
+            }
+            WinitEvent::Input(event) => {
+                data.state.process_input_event(event, &loop_signal);
             }
             WinitEvent::Redraw => {
                 let size = backend.window_size();
