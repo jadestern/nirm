@@ -25,8 +25,10 @@ pub struct NirmState {
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
+    pub human_input: u64,
     pub host_focused: bool,
     pub revision: u64,
+    pub hud: Option<crate::hud::Hud>,
     pub text: crate::text::TextInputs,
     pub apps: crate::apps::Catalog,
     pub arrangement: crate::arrangement::Arrangement,
@@ -65,8 +67,10 @@ impl NirmState {
         Self {
             lifecycle: Default::default(),
             socket_name,
+            hud: None,
             text: crate::text::TextInputs::init(&display_handle),
             display_handle,
+            human_input: 0,
             host_focused: false,
             revision: 0,
             apps: Default::default(),

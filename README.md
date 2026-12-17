@@ -213,3 +213,7 @@ bash scripts/box down
 `launch`는 등록된 앱 이름만 받는다. 기본값은 `ghostty`, `editor`(Ghostty 안의 nano), `firefox`(중첩 전용 프로필)다. 컴포지터 시작 전에 `NIRM_APPS='{"demo":["zenity","--entry"]}'`처럼 앱 이름과 인자 배열을 추가할 수 있다. 독립 Wayland 인스턴스를 지원하는 프로그램을 지정한다. GTK 앱은 중첩 환경의 Vulkan 호환성 문제를 피하도록 Cairo를 사용한다.
 
 `act`의 `action`에는 `{"kind":"pointer","at":[100,80],"event":{"gesture":"click"}}`, `{"kind":"key","keys":"ctrl+a"}`, `{"kind":"text","text":"한글 입력"}`도 쓸 수 있다. 좌표는 대상 창의 좌측 상단 기준이다. 키와 텍스트는 이미 포커스가 있는 창만 받는다. 한글은 활성 Wayland text-input-v3 입력란을 사용한다. 이 프로토콜을 지원하지 않는 앱에서는 영문 US 키보드 문자만 보낸다. 입력에 줄바꿈은 허용하지 않고 Enter는 별도 키 요청으로 처리한다.
+
+### 화면 관찰과 안쪽 상태 표시
+
+`hud`는 중첩 화면에만 잠깐 표시하는 비대화형 레이어다. Cairo와 한글 글꼴이 필요하다. `frame`은 최신 guard와 창 ID를 받아 보이는 대상 영역을 한 프레임 읽는다. 상태 표시를 그리기 전의 중첩 화면만 읽으며, 프레임을 자동 저장하지 않는다. `vision.py`는 로컬 Tesseract(eng+kor)로 텍스트와 좌표를 추출한다. 같은 문구가 여러 곳에 있거나 두 번 읽은 위치가 다르면 실행하지 않는다. OCR 결과는 명령으로 해석하지 않는다.

@@ -1,6 +1,7 @@
 mod apps;
 mod arrangement;
 mod handlers;
+mod hud;
 mod input;
 mod ipc;
 mod keys;
@@ -12,7 +13,7 @@ mod text;
 use std::time::Duration;
 
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::winit::{self, WinitEvent};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
@@ -138,6 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .handle()
         .insert_source(winit_evt_loop, move |event, _, data| match event {
             WinitEvent::Resized { size, .. } => {
+                data.state.human_input += 1;
                 output.change_current_state(
                     Some(Mode {
                         size,
@@ -151,7 +153,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             WinitEvent::Focus(focused) => {
                 if data.state.host_focused != focused {
+                    data.state.human_input += 1;
                     data.state.host_focused = focused;
+                    data.state.hud = None;
                     data.state.revision += 1;
                 }
             }
@@ -164,23 +168,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 {
                     let (renderer, mut framebuffer) = backend.bind().unwrap();
-                    smithay::desktop::space::render_output::<
-                        _,
-                        WaylandSurfaceRenderElement<GlesRenderer>,
-                        _,
-                        _,
-                    >(
-                        &output,
-                        renderer,
-                        &mut framebuffer,
-                        1.0,
-                        0,
-                        [&data.state.space],
-                        &[],
-                        &mut damage_tracker,
-                        [0.08, 0.09, 0.12, 1.0],
-                    )
-                    .unwrap();
+                    if data.state.hud.as_ref().is_some_and(hud::Hud::expired) {
+                        data.state.hud = None;
+                    }
+                    let overlay = data
+                        .state
+                        .hud
+                        .as_ref()
+                        .and_then(|hud| hud.element(renderer, size.w, size.h));
+                    let capture = data.ipc.capturing();
+                    for pass in 0..=usize::from(capture && overlay.is_some()) {
+                        let reading = capture && pass == 0;
+                        let elements = if reading { &[][..] } else { overlay.as_slice() };
+                        smithay::desktop::space::render_output(
+                            &output,
+                            renderer,
+                            &mut framebuffer,
+                            1.0,
+                            0,
+                            [&data.state.space],
+                            elements,
+                            &mut damage_tracker,
+                            [0.08, 0.09, 0.12, 1.0],
+                        )
+                        .unwrap();
+                        if reading {
+                            data.ipc
+                                .frame(&data.state, renderer, &framebuffer, size.w, size.h);
+                        }
+                    }
                 }
                 backend.submit(Some(&[damage])).unwrap();
 

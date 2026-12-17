@@ -142,6 +142,7 @@ impl NirmState {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
                 if event.state() == smithay::backend::input::KeyState::Pressed {
+                    self.human_input += 1;
                     self.revision += 1;
                 }
                 let time = Event::time_msec(&event);
@@ -194,6 +195,8 @@ impl NirmState {
                 let button_state = event.state();
 
                 if ButtonState::Pressed == button_state {
+                    self.human_input += 1;
+                    self.revision += 1;
                     let pos = pointer.current_location();
                     if let Some((window, _)) =
                         self.space.element_under(pos).map(|(w, l)| (w.clone(), l))
@@ -214,6 +217,7 @@ impl NirmState {
                 pointer.frame(self);
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.human_input += 1;
                 self.revision += 1;
                 let source = event.source();
                 let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {

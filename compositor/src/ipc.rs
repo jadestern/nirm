@@ -1,6 +1,14 @@
 //! One JSON request and response per local stream, each terminated by EOF.
 use serde::{Deserialize, Serialize};
-use smithay::utils::SERIAL_COUNTER;
+use smithay::backend::{
+    allocator::Fourcc,
+    renderer::{
+        gles::{GlesRenderer, GlesTarget},
+        ExportMem,
+    },
+};
+use smithay::reexports::wayland_server::Resource;
+use smithay::utils::{Rectangle, SERIAL_COUNTER};
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -49,6 +57,7 @@ fn windows(state: &NirmState) -> Value {
         let size = window.geometry().size;
         rows.push(json!({
             "id": window_id(&window).0,
+            "pid":surface.client().and_then(|c|c.get_credentials(&state.display_handle).ok()).map(|c|c.pid),
             "app_id": app_id,
             "title": title,
             "column": state.arrangement.index(window_id(&window).0) + 1,
@@ -74,6 +83,16 @@ struct Guard {
 enum Request {
     Windows,
     Status,
+    Hud {
+        guard: Guard,
+        stage: crate::hud::Stage,
+        detail: String,
+        speech: String,
+    },
+    Frame {
+        guard: Guard,
+        id: u64,
+    },
     Focus {
         id: u64,
         guard: Option<Guard>,
@@ -160,8 +179,28 @@ fn handle(state: &mut NirmState, request: Request) -> Value {
     };
     match request {
         Request::Windows => windows(state),
+        Request::Frame { .. } => json!({"error":"Frame unavailable"}),
+        Request::Hud {
+            guard,
+            stage,
+            detail,
+            speech,
+        } => {
+            if !state.host_focused || state.lifecycle.closing() || guard != current {
+                return json!({"error":"Session changed"});
+            }
+            let width = state
+                .space
+                .outputs()
+                .next()
+                .and_then(|o| state.space.output_geometry(o))
+                .map_or(600, |a| a.size.w);
+            state.hud = crate::hud::Hud::new(stage, &detail, &speech, width);
+            json!({"ok":state.hud.is_some()})
+        }
         Request::Status => json!({
             "apps": state.apps.keys().collect::<Vec<_>>(),
+            "human_input":state.human_input,
             "screen": state.space.outputs().next().and_then(|o| state.space.output_geometry(o))
                 .map(|area| [area.size.w,area.size.h]),
             "guard": current, "host_focused": state.host_focused,
@@ -221,9 +260,61 @@ struct Client {
 }
 
 #[derive(Default)]
-pub struct Pending(Vec<Client>);
+pub struct Pending(
+    Vec<Client>,
+    Option<(Guard, u64, UnixStream)>,
+    Option<std::thread::JoinHandle<()>>,
+);
 
 impl Pending {
+    pub fn capturing(&self) -> bool {
+        self.1.is_some()
+    }
+
+    // Return only pixels belonging to a visible nested window. The GL origin
+    // is bottom-left. The client flips rows when converting to a PPM.
+    pub fn frame(
+        &mut self,
+        state: &NirmState,
+        renderer: &mut GlesRenderer,
+        target: &GlesTarget<'_>,
+        width: i32,
+        height: i32,
+    ) -> Option<()> {
+        let (guard, id, mut stream) = self.1.take()?;
+        if !state.host_focused
+            || state.lifecycle.closing()
+            || guard.session != std::process::id()
+            || guard.revision != state.revision
+            || state.arrangement.expanded().is_some_and(|x| x != id)
+        {
+            return None;
+        }
+        let window = state
+            .ordered_windows()
+            .into_iter()
+            .find(|w| window_id(w).0 == id)?;
+        let pos = state.space.element_location(&window)?;
+        let size = window.geometry().size;
+        let (w, h) = (size.w.min(width - pos.x), size.h.min(height - pos.y));
+        if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > 16_777_216 {
+            return None;
+        }
+        let region = Rectangle::new((pos.x, height - pos.y - h).into(), (w, h).into());
+        let mapping = renderer
+            .copy_framebuffer(target, region, Fourcc::Abgr8888)
+            .ok()?;
+        let bytes = renderer.map_texture(&mapping).ok()?.to_vec();
+        stream.set_nonblocking(false).ok()?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .ok()?;
+        self.2 = Some(std::thread::spawn(move || {
+            let _ = writeln!(stream, "{w} {h}").and_then(|_| stream.write_all(&bytes));
+        }));
+        Some(())
+    }
+
     // Drain after input events. The compositor's lifecycle timer also wakes us
     // every 100ms even if the host has suspended redraws.
     pub fn dispatch(&mut self, state: &mut NirmState) {
@@ -244,6 +335,14 @@ impl Pending {
             }
             if !client.bytes.is_empty() {
                 let reply = match serde_json::from_slice(&client.bytes) {
+                    Ok(Request::Frame { guard, id })
+                        if self.1.is_none() && self.2.as_ref().is_none_or(|j| j.is_finished()) =>
+                    {
+                        if let Ok(stream) = client.stream.try_clone() {
+                            self.1 = Some((guard, id, stream));
+                        }
+                        return false;
+                    }
                     Ok(request) => handle(state, request),
                     Err(_) => json!({"error": "Invalid request"}),
                 };
