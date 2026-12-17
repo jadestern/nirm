@@ -152,13 +152,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None,
                     None,
                 );
+                if let Some(hud) = data.state.hud.as_mut() {
+                    hud.resize(size.w);
+                }
                 data.state.relayout();
             }
             WinitEvent::Focus(focused) => {
                 if data.state.host_focused != focused {
                     data.state.human_input += 1;
                     data.state.host_focused = focused;
-                    data.state.hud = None;
+                    if !focused && !data.state.hud.as_ref().is_some_and(hud::Hud::persistent) {
+                        data.state.hud = None;
+                    }
                     data.state.revision += 1;
                 }
             }
@@ -178,6 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .state
                         .hud
                         .as_ref()
+                        .filter(|_| data.state.host_focused)
                         .and_then(|hud| hud.element(renderer, size.w, size.h));
                     let capture = data.ipc.capturing();
                     // Mapping GL pixels detaches the EGL surface. Always render

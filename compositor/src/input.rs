@@ -203,10 +203,30 @@ impl NirmState {
                 let button = event.button_code();
                 let button_state = event.state();
 
+                if button == 0x110 && button_state == ButtonState::Released && self.hud_button {
+                    self.hud_button = false;
+                    return;
+                }
                 if ButtonState::Pressed == button_state {
                     self.human_input += 1;
                     self.revision += 1;
                     let pos = pointer.current_location();
+                    if button == 0x110 && !pointer.is_grabbed() {
+                        let screen = self
+                            .space
+                            .outputs()
+                            .next()
+                            .and_then(|o| self.space.output_geometry(o));
+                        let hit = screen.and_then(|area| self.hud.as_ref()?.hit(area.size, pos));
+                        if let Some(hit) = hit {
+                            self.hud_button = true;
+                            self.hud = None;
+                            if matches!(hit, crate::hud::Hit::History) {
+                                self.open_history();
+                            }
+                            return;
+                        }
+                    }
                     if let Some((window, _)) =
                         self.space.element_under(pos).map(|(w, l)| (w.clone(), l))
                     {
