@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+folder=${1:?Usage: bash scripts/replay .audio/mic-YYYYMMDD-HHMMSS}
+export HF_HUB_OFFLINE=1
+export OMP_NUM_THREADS=4
+export TRANSFORMERS_VERBOSITY=error
+rc=0
+# Use separate processes to release all GPU memory between candidates.
+models=(whisper nano cohere qwen)
+if [[ $(basename "$folder") == domain-* ]]; then
+    models=(cohere qwen qwen-glossary)
+    cat config/glossary.txt .audio/domain.txt > "$folder/glossary.txt"
+fi
+for model in "${models[@]}"; do
+    args=()
+    if [[ $model = qwen-glossary ]]; then
+        model=qwen
+        args=(--glossary "$folder/glossary.txt")
+    fi
+    path=''
+    libs=${LD_LIBRARY_PATH:-}
+    if [[ $model = whisper ]]; then
+        cuda="$PWD/.venv/lib/python3.12/site-packages/nvidia"
+        libs="$cuda/cublas/lib:$cuda/cudnn/lib${libs:+:$libs}"
+    fi
+    if [[ $model = qwen ]]; then path="$PWD/.qwen"; fi
+    LD_LIBRARY_PATH="$libs" PYTHONPATH="$path" .venv/bin/python voice_bench.py "$model" "$folder" "${args[@]}" || rc=1
+done
+python scripts/listen.py "$folder"
+exit "$rc"

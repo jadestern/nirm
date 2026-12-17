@@ -1,0 +1,149 @@
+# NIRM · CachyOS
+
+## 로드맵
+
+**다음 단계는 Niri 위 손님이 아니라 Niri와 같은 레벨의 독자 컴포지터 `nirm`(저장소 `nirm-desktop`)을 작게 만들고 키우는 것**이다.
+받아쓰기·모델 기준선은 1차 완료됐고, Codex 멀티턴 오케스트레이터는 복잡도 때문에 뒤로 미룬다.
+Niri는 데일리 환경으로 유지하고, `nirm`은 중첩 실행 → 별도 세션 순으로 검증한 뒤 데일리 전환을 판단한다.
+
+| 단계 | 상태 | 목표와 완료 기준 |
+|---|---|---|
+| 0 · 음성 및 모델 기준선 | 1차 완료 | Cohere 2 받아쓰기·로컬 통계, Codex/GOAT 비교 기준 확보 |
+| **1 · NIRM Desktop 코어** | **다음** | Smithay 기반 `nirm` 컴포지터. 중첩 실행에서 창·입력·포커스·종료까지 실제 동작 |
+| 2 · 사람 평면과 에이전트 평면 | 예정 | 별도 좌석·숨은 작업공간, 필요할 때만 라이브 타일·요약 HUD, 에이전트 방 개입 후 원래 화면 복귀 |
+| 3 · 시각+음성 출력 | 예정 | 줄글 대신 구조화 카드·체크리스트·전후 비교, 짧은 음성 요약. A2UI v1.0을 후보 형식으로 검토 |
+| 4 · 승인·격리·감사 | 예정 | 컴포지터가 그리는 위조 불가능한 승인 UI, 사람 입력 우선·중지, 감사 로그·되돌리기 |
+| 5 · 대화·계획·비동기 위임 | 보류 | Codex 세션 재개, 계획 수정, Codex·GOAT 작업 관리. 4단계 뒤에 재개 |
+
+### NIRM Desktop 방향
+
+- **이름** — 저장소 `nirm-desktop`, 실행 파일 `nirm`, 제어 명령 `nirm msg ...` (Niri의 `niri msg`처럼).
+- **화면** — 지금 쓰는 사람 창이 기본 화면. 에이전트는 화면 반반을 차지하지 않고 자기 작업공간/숨은 출력에서 일한다.
+  필요할 때만 요약 HUD, 라이브 타일, 승인 카드가 겹쳐 뜬다. Firefox·Netflix 같은 전체 화면·DRM 앱은 침범하지 않는다.
+- **개입** — 에이전트가 막히거나 승인이 필요하면 사용자가 그 에이전트의 방으로 들어가 직접 해결하고,
+  나오면 에이전트가 이어서 진행한다. 사람 입력 중에는 에이전트가 멈춘다.
+- **좌석** — 에이전트마다 별도 포인터·키보드·포커스(seats)를 줄 수 있게 설계하고, 앱 호환성은 실측으로 확인한다.
+- **의미 계층** — 컴포지터가 창·가시성·가림·소유 프로세스를 알고, 접근성(AT-SPI2) → OCR → 스크린샷 순으로 대상을 찾는다.
+  에이전트는 좌표가 아니라 대상을 지정하고 실행 결과·거부 사유를 받는다.
+- **자기 개선 루프** — `nirm-desktop` 저장소에 `AGENTS.md`와 최소 스펙을 두고, 에이전트가 코드 작성 → 빌드 →
+  중첩/헤드리스 실행 → 수정을 턴 단위로 반복한다. 데일리 세션 변경·권한·삭제는 사람이 승인한다.
+
+### 시각+음성 출력
+
+줄글을 읽게 하지 않는다. **음성은 결론·선택지만 1~2문장, 화면은 구조로** 보여준다.
+
+- 에이전트는 자유 텍스트 대신 `말할 것` + `카드/체크리스트/전후 비교/승인 카드` 구조로 응답한다.
+- 카드·선택지·상세는 접힌 상태로 두고 “자세히”, “두 번째만”, “접어” 같은 음성으로 펼친다.
+- **인라인 시각 설명** — Claude의 custom visuals, ChatGPT의 Intelligent UI처럼, 줄글이나 말보다 그림이 빠를 때
+  에이전트가 흐름도·타임라인·차트·전후 비교·주석 달린 스크린샷을 그 자리에서 그려 보여준다.
+  “그려줘”, “도식으로 보여줘” 같은 말로 요청하거나 에이전트가 스스로 고른다. 필요 없으면 바로 사라지는 임시 화면이 기본이고,
+  “남겨줘”라고 하면 저장한다. 클릭하면 그 부분을 음성으로 더 묻는다.
+  단, **승인 카드·동의 UI는 에이전트가 그린 그림을 쓰지 않는다.** 컴포지터가 직접 그리는 신뢰된 카탈로그로만 표시한다.
+- [A2UI v1.0](https://a2ui.org/specification/v1.0-a2ui/)은 에이전트가 선언적 JSON으로 UI를 스트리밍하고
+  렌더러가 신뢰된 카탈로그 컴포넌트만 그리는 프로토콜이다. 로컬 맞춤 카탈로그(상태 카드·체크리스트·승인 카드)로
+  쓰는 안을 검토한다. 흐름도·차트 같은 자유 시각 설명은 샌드박스된 HTML/SVG 렌더러 또는
+  다이어그램 DSL(Mermaid·SVG)로 그리고, A2UI는 카드·폼·승인 같은 구조화 UI에 맡기는 분담을 검토한다.
+  주요 참고: [SlateOS](https://github.com/BenchGrid-dev/slate), [Perspicax](https://github.com/Awakened-Labs/Perspicax),
+  [wayai](https://github.com/elketron/wayai), [ExponentialOS](https://exponential.at/blog/exponentialos/), [Cutefish](https://cutefish.org/docs/architecture/),
+  [Claude custom visuals](https://support.claude.com/en/articles/13979539-custom-visuals-in-chat-and-cowork),
+  [ChatGPT Intelligent UI](https://help.openai.com/en/articles/20001275-agentic-tools-in-chatgpt).
+
+### 보류한 오케스트레이터 실험
+
+`timeout 30 python scripts/codex-probe.py`로 추론 없이 계정·모델·세션을 확인한다.
+현재 Plus에서 숨김 포함 13개 모델 중 OFF 명시 모델은 0개였다. 빈 스레드는 생성·메모리 조회가
+되지만 저장 이력이 없어 ID로 재개되지 않았다. 실제 대화 재개는 미검증이다.
+
+비교 실험에서만 Codex `gpt-6.3-astra` low를 허용했다. 동일 전사문 10개에 대한
+라우팅 일치는 Codex 10/10(완료 중앙값 3.26초), GOAT DeepSeek OFF 7/10(2.29초).
+별도 계획·승인 모의 입력은 양쪽 모두 2/2. 실제 도구 호출·세션 위임은 하지 않았다.
+`python scripts/orch-bench.py <codex|goat> <cohere.json>`은 전사문을 선택한 서비스에 전송하고 구독 한도를 사용한다.
+
+로컬 Qwen 용어집 비교: `PYTHONPATH=.qwen OMP_NUM_THREADS=4 .venv/bin/python voice_bench.py qwen <녹음폴더> --glossary config/glossary.txt`.
+한 줄에 용어 하나씩 입력한다. 결과는 `qwen-glossary.json`으로 별도 저장한다.
+숫자와 동음이의어는 전사 평가에서 같은 표기로 처리할 수 있으므로 실제 전송 대상은 별도로 확인한다.
+
+1. **입력과 실행 분리** — 받아쓰기는 현재처럼 텍스트만 입력한다. 에이전트 모드에서는 단순 명령을 로컬에서 처리하고, 발화 조각마다 새 모델 턴을 만들지 않는다.
+2. **대화 → 계획 → 승인** — `thread/start`·`thread/resume`으로 계획을 유지한다. “진행해”는 현재 계획을, “바로 진행해”는 명시한 단일 작업을 확정한다. 삭제·전송·결제·위험 셸 명령은 별도 승인을 받는다.
+3. **진행 중 변경** — `turn/steer`와 `turn/interrupt`를 검증한다. 별도 Grok 작업에는 작업 ID로 변경·중단 요청을 전달하고 실제 반영 여부를 확인한다.
+4. **구독 판단** — 동일한 일상·개발 명령으로 Codex와 GOAT를 비교한다. 첫 응답 P50/P95, 로컬 처리율, 위임 성공률, 승인 전 실행 건수, 하루 사용 후 남은 개발 한도를 기록한다. 승인 전 실행은 0건이어야 한다. Codex에서 추론 OFF 지원 여부도 확인한다. OFF가 확인되지 않으면 자동 전환하지 않는다.
+
+**GOAT 제외 조건:** Codex 단독으로 대화 지연과 위임 품질이 만족스럽고 개발 한도가 충분하며, GOAT 없이도 필요한 비전 작업이 가능할 때만 제외한다.
+Plus와 Pro 100의 측정 결과는 구분한다.
+
+참고: [Codex App Server](https://developers.openai.com/codex/app-server/) · [ChatGPT 구독과 Codex](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+
+## 실시간 받아쓰기
+
+프로젝트 루트에서 `/usr/bin/python voice.py` 실행. PySide6 시스템 트레이와
+`.venv`의 Silero ONNX + Cohere Transcribe 2 워커, 로컬 모델 캐시가 필요하다.
+
+- 마이크 아이콘 왼쪽 클릭: 듣기 시작(민트색) / 중지(회색). 시작 시 기본 꺼짐.
+- 확정 문장만 현재 포커스된 입력창에 보낸다. Enter는 입력하지 않는다.
+  Ghostty에서 `wtype`이 일부 한글 음절을 떨어뜨리거나 탭·이스케이프로 바꾸는 문제가 있어
+  `wl-copy` + `ctrl+shift+v` 붙여넣기를 쓰고, 이전 클립보드는 0.6초 뒤 복원한다.
+  이때 cliphist에 생긴 받아쓰기 항목은 자동 삭제하고, 복원된 기존 항목만 남긴다.
+  (붙여넣기 직후 0.6초 안에 직접 복사하면 복원이 덮어쓸 수 있음)
+- 오른쪽 클릭: 짧은 말(중지 중 변경), 마지막 문장 평가, 통계, 종료.
+- `config/phrases.local.json`이 있으면 개인 용어집을 켜고 시작한다. 예: `{"제품명": 2}`.
+  듣기를 중지하고 트레이 우클릭 → `용어 등록…`에서 정확한 표기만 입력한다.
+  새 용어는 가중치 2로 저장하며 기존 설정은 유지한다. 다음 듣기부터 적용된다.
+  같은 메뉴에서 개인 용어집을 끄거나 파일에서 항목을 삭제할 수 있다.
+- `bash scripts/toggle-voice`로도 시작/중지한다. 앱이 꺼져 있으면 실행 후 듣기 시작.
+  현재 Niri의 Super+M은 이 스크립트를 호출한다. 앱 자체는 세션 D-Bus만 사용한다.
+- 기본은 요청 종결 표현을 감지하면 최소 288ms, 아니면 736ms까지 기다린다.
+  짧은 말은 224ms 고정. 통계의 확정 시간은 마지막 음성 프레임부터
+  워커 결과까지의 추정치다. 마이크 버퍼와 앱 입력 시간은 제외된다.
+- 수치는 `~/.local/state/nirm/voice.sqlite3`에 남긴다.
+- OpenCode 교정 실험: 이 프로젝트의 `.opencode/plugins/nirm-shadow`가 전송 직전 입력을
+  로컬 트레이에 전달한다. 입력에 성공한 발화별 음성과 전사를 메모리에 최대 약 30분간 보관하며,
+  앱·세션을 구분하지 않으므로 다른 창에서 받아쓴 내용과도 비교될 수 있다.
+  최근 발화와 비슷한 입력에서 한 발화 안에 짧은 수정이 있으면 그 발화의 PCM(16kHz mono s16le),
+  최초 전사와 수정문을 `~/.local/state/nirm/corrections.sqlite3`에 계속 보존한다.
+  의미 변경도 교정으로 잡힐 수 있다. 공백·문장부호만 바뀐 경우는 제외한다.
+  유휴 시 워커가 용어집 설정별로 한 번씩 재전사한다. 트레이 → `OpenCode 교정 후보…`에서
+  정규화한 문자 오류 합계와 용어 후보를 확인한다. 용어집에는 자동 반영하지 않는다.
+- 전사되어 입력에 성공한 모든 발화의 PCM과 전사문은 `live` 테이블에 30분간 보관 후 자동 삭제한다.
+  교정·평가 없이도 최근 발화를 바로 분석할 수 있다. 30분이 지나기 전에 트레이의
+  `마지막 문장 오인식`을 누르면 `samples`로 옮겨 영구 보존된다.
+- 받아쓰기가 잘린 것 같으면 트레이 우클릭 → `마지막 문장 오인식`을 누른다.
+  방금 발화의 PCM과 전사문이 `samples`에 `corrected=''`로 저장된다. 확인 대기 중인
+  표본은 자동 재평가하지 않는다.
+
+설계도: `xdg-open nirm.html`
+
+## 이전 실험 · 비전 기준선 (bench.py)
+
+NIRM Desktop 로드맵과 별개로 남겨 둔 비교 기록이다.
+
+```bash
+python bench.py -n 30
+python bench.py --live --cli-auth -n 5 > trial.jsonl
+```
+
+첫 명령은 합성 이미지 전처리만 측정한다. 두 번째는 Command Code의 기존 CLI 키를
+공식 Provider API에 사용하며 구독 사용량이 차감된다. `--cli-auth` 대신
+`CMD_API_KEY` 환경변수도 가능하다. `--model`로 모델을 지정한다.
+`reasoning_effort=off` 고정. 미지원 시 중단한다.
+
+같은 seed끼리 비교한다. 첫 콘텐츠와 검증 가능한 액션까지의 시간은 HTTP 요청
+시작 기준이며 연결 비용을 포함한다. 각 요청은 새 연결이다. `hit`는 정규화한
+좌표가 파란 버튼 안에 들어온 경우다. 실제 클릭은 하지 않는다.
+`ZERO_REPORTED`는 제공자가 추론 토큰 0을 보고한 경우다.
+
+## 이전 실험 · 격리 박스 (scripts/box)
+
+NIRM Desktop의 승인·격리 단계에서 재사용할 수 있어 남겨 둔다.
+
+```bash
+sudo pacman -S --needed sway wayvnc tigervnc foot bubblewrap xdg-dbus-proxy jq python-pillow
+bash scripts/box up
+# 다른 터미널
+bash scripts/box view
+bash scripts/box status
+bash scripts/box down
+```
+
+긴급 종료: `bash scripts/box kill`. 기본값은 `NIRM_MEMORY=4G`,
+`NIRM_CPU=200%`, `NIRM_GPU=/dev/dri/renderD128`. HOME은 일회성이며
+네트워크는 분리된다. 뷰어만 별도 Unix 소켓에 연결한다.

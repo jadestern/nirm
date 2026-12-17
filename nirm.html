@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIRM · 에이전트 박스 설계도</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1380px;padding:3vw;color:#1a2744;background:#f4f7fb;font-family:Geist,"Noto Sans CJK KR",sans-serif}header{padding:36px 0;border-top:4px solid #1b4f9c}h1{font:500 clamp(36px,6vw,82px)/1.25 "Instrument Serif","Noto Serif CJK KR",serif;letter-spacing:-.05em;margin:22px 0}p{line-height:1.7}nav{display:flex;flex-wrap:wrap;gap:18px}a,b{color:#1b4f9c;text-underline-offset:5px}section{padding:32px 0 52px;border-top:1px solid #9daec6}h2{font-size:26px;letter-spacing:-.04em;margin:10px 0}div{overflow-x:auto}svg{display:block;width:100%;min-width:1280px;border:1px solid #b4c2d6}text{fill:#1a2744;font-size:18px;font-weight:600}.sub,.tag{font-size:15px;font-weight:400;fill:#3d4f72}.tag,b{font-family:"Geist Mono",monospace;letter-spacing:1px;font-size:14px}.big{font-size:30px}.white{fill:white}.edge{fill:none;stroke:#3d4f72;stroke-width:2}.dash{stroke-dasharray:5 4}footer{padding-bottom:48px}@media print{@page{size:landscape;margin:10mm}header,footer,section>a{display:none}section{break-after:page;padding:0}svg{min-width:0;max-height:72vh}body{padding:0}*{print-color-adjust:exact}}
+</style>
+</head>
+<body id="top">
+<header>
+<b>NIRM &nbsp; / &nbsp; CACHYOS &nbsp; + &nbsp; WAYLAND &nbsp; · &nbsp; DESIGN 01</b>
+<h1>독립 데스크톱 에이전트 박스</h1>
+<p>음성으로 계획을 세우고, 실행을 지시하면 에이전트에 작업을 맡깁니다. GUI 작업은 독립 가상 화면에서 검토합니다.</p>
+<nav>
+<a href="#p1">01　전체 구조</a>
+<a href="#p2">02　격리 경계</a>
+<a href="#p3">03　실행 경로</a>
+<a href="#p4">04　스트리밍</a>
+<a href="#p5">05　복구와 승인</a>
+<a href="#p6">06　로드맵</a>
+</nav>
+</header>
+<section id="p1">
+<b>01 / 06　전체 구조</b>
+<h2>호스트 창 관리자 없이 화면을 제어하는 구조</h2>
+<p>호스트 컨트롤러가 모델과 통신하고, DisplayBackend가 박스 내부의 화면과 입력을 담당합니다.</p>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="nirm-1-title nirm-1-desc">
+<title id="nirm-1-title">호스트 창 관리자 없이 화면을 제어하는 구조</title>
+<desc id="nirm-1-desc">호스트 컨트롤러가 모델과 통신하고, DisplayBackend가 박스 내부의 화면과 입력을 담당합니다.</desc>
+<defs>
+<pattern id="g1" width="20" height="20" patternUnits="userSpaceOnUse">
+<circle cx="2" cy="2" r=".9" fill="#c5d2e4"/>
+</pattern>
+<marker id="nirm-1" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+<path d="M0 0L7 3.5L0 7Z" fill="#3d4f72"/>
+</marker>
+</defs>
+<rect width="1280" height="720" fill="url(#g1)"/>
+<rect x="384" y="48" width="392" height="548" rx="8" fill="#e8eef5" fill-opacity=".68" stroke="#7385a2" stroke-dasharray="5 4"/>
+<text x="404" y="78" text-anchor="start" class="tag">CACHYOS / HOST</text>
+<rect x="852" y="48" width="388" height="548" rx="8" fill="#e8eef5" fill-opacity=".68" stroke="#7385a2" stroke-dasharray="5 4"/>
+<text x="872" y="78" text-anchor="start" class="tag">BWRAP / PRIVATE SESSION</text>
+<path d="M436 160H312" class="edge " marker-end="url(#nirm-1)"/>
+<path d="M580 224V284" class="edge " marker-end="url(#nirm-1)"/>
+<path d="M724 332H900" class="edge " marker-end="url(#nirm-1)"/>
+<path d="M1046 284V224" class="edge " marker-end="url(#nirm-1)"/>
+<path d="M724 480H900" class="edge " marker-end="url(#nirm-1)"/>
+<path d="M1046 448V380" class="edge " marker-end="url(#nirm-1)"/>
+<path d="M312 192H436" class="edge dash" marker-end="url(#nirm-1)"/>
+<path d="M900 512H724" class="edge dash" marker-end="url(#nirm-1)"/>
+<rect x="40" y="128" width="272" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="176.0" y="171.0" text-anchor="middle" class="">Codex App Server</text>
+<text x="176.0" y="198.0" text-anchor="middle" class="sub">메인 후보 · ChatGPT Plus</text>
+<rect x="436" y="128" width="288" height="96" rx="6" fill="#1b4f9c" stroke="#3d4f72"/>
+<text x="580.0" y="171.0" text-anchor="middle" class="white">NIRM 컨트롤러</text>
+<text x="580.0" y="198.0" text-anchor="middle" class="sub white">로컬 명령 · 승인 · 작업 위임</text>
+<rect x="436" y="284" width="288" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="580.0" y="327.0" text-anchor="middle" class="">DisplayBackend</text>
+<text x="580.0" y="354.0" text-anchor="middle" class="sub">화면 읽기 · 입력 · 창 제어</text>
+<rect x="436" y="448" width="288" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="580.0" y="491.0" text-anchor="middle" class="">로컬 VNC 뷰어</text>
+<text x="580.0" y="518.0" text-anchor="middle" class="sub">별도 창에서 관전 · 개입</text>
+<rect x="900" y="128" width="292" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1046.0" y="171.0" text-anchor="middle" class="">작업 앱</text>
+<text x="1046.0" y="198.0" text-anchor="middle" class="sub">터미널 · Chrome · GUI</text>
+<rect x="900" y="284" width="292" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1046.0" y="327.0" text-anchor="middle" class="">헤드리스 sway</text>
+<text x="1046.0" y="354.0" text-anchor="middle" class="sub">1280 × 800 · scale 1.0</text>
+<rect x="900" y="448" width="292" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1046.0" y="491.0" text-anchor="middle" class="">wayvnc</text>
+<text x="1046.0" y="518.0" text-anchor="middle" class="sub">화면 전송 · 입력 수신</text>
+<path d="M40 644H1240" stroke="#9daec6"/>
+<text x="44" y="684" text-anchor="start" class="sub">실선  요청·입력     /     점선  응답·화면     /     뷰어를 닫아도 박스는 계속 실행됩니다. 항상 위 표시는 호스트의 창 배치 정책에 따릅니다.</text>
+</svg>
+</div>
+<p>
+<a href="#top">목차로 ↑</a>
+</p>
+</section>
+<section id="p2">
+<b>02 / 06　격리 경계</b>
+<h2>자원 제한과 파일 접근 권한을 따로 관리합니다</h2>
+<p>systemd는 박스 전체의 CPU와 메모리를 제한합니다. bwrap은 앱이 볼 수 있는 파일, 장치, 소켓을 제한합니다.</p>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="nirm-2-title nirm-2-desc">
+<title id="nirm-2-title">자원 제한과 파일 접근 권한을 따로 관리합니다</title>
+<desc id="nirm-2-desc">systemd는 박스 전체의 CPU와 메모리를 제한합니다. bwrap은 앱이 볼 수 있는 파일, 장치, 소켓을 제한합니다.</desc>
+<defs>
+<pattern id="g2" width="20" height="20" patternUnits="userSpaceOnUse">
+<circle cx="2" cy="2" r=".9" fill="#c5d2e4"/>
+</pattern>
+<marker id="nirm-2" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+<path d="M0 0L7 3.5L0 7Z" fill="#3d4f72"/>
+</marker>
+</defs>
+<rect width="1280" height="720" fill="url(#g2)"/>
+<rect x="340" y="36" width="900" height="572" rx="8" fill="#e8eef5" fill-opacity=".68" stroke="#7385a2" stroke-dasharray="5 4"/>
+<text x="360" y="66" text-anchor="start" class="tag">SYSTEMD USER  /  agent-box.slice  /  nirm-box.scope</text>
+<rect x="656" y="104" width="552" height="468" rx="8" fill="#e8eef5" fill-opacity=".68" stroke="#7385a2" stroke-dasharray="5 4"/>
+<text x="676" y="134" text-anchor="start" class="tag">BWRAP  /  PRIVATE NAMESPACES</text>
+<path d="M700 192H612" class="edge " marker-end="url(#nirm-2)"/>
+<path d="M368 192H280" class="edge " marker-end="url(#nirm-2)"/>
+<path d="M280 348H700" class="edge " marker-end="url(#nirm-2)"/>
+<rect x="424.0" y="317" width="128" height="22" fill="#f4f7fb"/>
+<text x="488" y="334" text-anchor="middle" class="sub">선택한 장치만</text>
+<path d="M280 492H368" class="edge " marker-end="url(#nirm-2)"/>
+<rect x="36" y="144" width="244" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="158.0" y="187.0" text-anchor="middle" class="">호스트 세션 버스</text>
+<text x="158.0" y="214.0" text-anchor="middle" class="sub">D-Bus</text>
+<rect x="368" y="144" width="244" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="490.0" y="187.0" text-anchor="middle" class="">xdg-dbus-proxy</text>
+<text x="490.0" y="214.0" text-anchor="middle" class="sub">허용된 호출만 전달</text>
+<rect x="700" y="144" width="464" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="932.0" y="187.0" text-anchor="middle" class="">앱 전용 세션</text>
+<text x="932.0" y="214.0" text-anchor="middle" class="sub">필터링된 D-Bus 소켓</text>
+<rect x="36" y="300" width="244" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="158.0" y="343.0" text-anchor="middle" class="">GPU 렌더 노드</text>
+<text x="158.0" y="370.0" text-anchor="middle" class="sub">/dev/dri/renderD*</text>
+<rect x="700" y="300" width="464" height="96" rx="6" fill="#1b4f9c" stroke="#3d4f72"/>
+<text x="932.0" y="343.0" text-anchor="middle" class="white">sway + wayvnc</text>
+<text x="932.0" y="370.0" text-anchor="middle" class="sub white">headless · gles2</text>
+<rect x="700" y="444" width="464" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="932.0" y="487.0" text-anchor="middle" class="">전용 파일 공간</text>
+<text x="932.0" y="514.0" text-anchor="middle" class="sub">HOME · /tmp · XDG_RUNTIME_DIR</text>
+<rect x="36" y="444" width="244" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="158.0" y="487.0" text-anchor="middle" class="">호스트 킬 스위치</text>
+<text x="158.0" y="514.0" text-anchor="middle" class="sub">scope 전체 종료</text>
+<rect x="368" y="444" width="244" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="490.0" y="487.0" text-anchor="middle" class="">cgroup v2</text>
+<text x="490.0" y="514.0" text-anchor="middle" class="sub">MemoryMax · CPUQuota</text>
+<path d="M40 644H1240" stroke="#9daec6"/>
+<text x="44" y="684" text-anchor="start" class="sub">점선  격리 범위     /     호스트 HOME, SSH 에이전트, Wayland 소켓, API 키는 박스에 노출하지 않습니다.</text>
+</svg>
+</div>
+<p>
+<a href="#top">목차로 ↑</a>
+</p>
+</section>
+<section id="p3">
+<b>03 / 06　실행 경로</b>
+<h2>명령으로 처리할 수 없는 작업만 화면에서 찾습니다</h2>
+<p>위에서 아래로 실행 수단을 선택합니다. 각 경로에서 만든 액션은 실행 전에 같은 승인 정책을 적용받습니다.</p>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="nirm-3-title nirm-3-desc">
+<title id="nirm-3-title">명령으로 처리할 수 없는 작업만 화면에서 찾습니다</title>
+<desc id="nirm-3-desc">위에서 아래로 실행 수단을 선택합니다. 각 경로에서 만든 액션은 실행 전에 같은 승인 정책을 적용받습니다.</desc>
+<defs>
+<pattern id="g3" width="20" height="20" patternUnits="userSpaceOnUse">
+<circle cx="2" cy="2" r=".9" fill="#c5d2e4"/>
+</pattern>
+<marker id="nirm-3" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+<path d="M0 0L7 3.5L0 7Z" fill="#3d4f72"/>
+</marker>
+</defs>
+<rect width="1280" height="720" fill="url(#g3)"/>
+<rect x="1000" y="56" width="244" height="488" rx="8" fill="#e8eef5" fill-opacity=".68" stroke="#7385a2" stroke-dasharray="5 4"/>
+<text x="1020" y="86" text-anchor="start" class="tag">ALL TIERS</text>
+<path d="M404 112H548" class="edge " marker-end="url(#nirm-3)"/>
+<rect x="448.0" y="81" width="56" height="22" fill="#f4f7fb"/>
+<text x="476" y="98" text-anchor="middle" class="sub">예</text>
+<path d="M224 176V224" class="edge " marker-end="url(#nirm-3)"/>
+<rect x="244.0" y="189" width="64" height="22" fill="#f4f7fb"/>
+<text x="276" y="206" text-anchor="middle" class="sub">아니요</text>
+<path d="M404 288H548" class="edge " marker-end="url(#nirm-3)"/>
+<rect x="448.0" y="257" width="56" height="22" fill="#f4f7fb"/>
+<text x="476" y="274" text-anchor="middle" class="sub">예</text>
+<path d="M224 352V400" class="edge " marker-end="url(#nirm-3)"/>
+<rect x="244.0" y="365" width="64" height="22" fill="#f4f7fb"/>
+<text x="276" y="382" text-anchor="middle" class="sub">아니요</text>
+<path d="M404 464H548" class="edge " marker-end="url(#nirm-3)"/>
+<rect x="448.0" y="433" width="56" height="22" fill="#f4f7fb"/>
+<text x="476" y="450" text-anchor="middle" class="sub">예</text>
+<path d="M224 528V576" class="edge " marker-end="url(#nirm-3)"/>
+<rect x="244.0" y="541" width="64" height="22" fill="#f4f7fb"/>
+<text x="276" y="558" text-anchor="middle" class="sub">아니요</text>
+<path d="M224 48L404 112L224 176L44 112Z" fill="#e8eef5" stroke="#3d4f72"/>
+<text x="224" y="118" text-anchor="middle" class="">명령으로 가능?</text>
+<rect x="548" y="64" width="396" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="746.0" y="107.0" text-anchor="middle" class="">Tier 1　CLI / IPC</text>
+<text x="746.0" y="134.0" text-anchor="middle" class="sub">Bash · tmux · swaymsg</text>
+<path d="M224 224L404 288L224 352L44 288Z" fill="#e8eef5" stroke="#3d4f72"/>
+<text x="224" y="294" text-anchor="middle" class="">요소를 식별했나?</text>
+<rect x="548" y="240" width="396" height="96" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="746.0" y="283.0" text-anchor="middle" class="">Tier 2　Semantic</text>
+<text x="746.0" y="310.0" text-anchor="middle" class="sub">Chrome CDP · AT-SPI2</text>
+<path d="M224 400L404 464L224 528L44 464Z" fill="#e8eef5" stroke="#3d4f72"/>
+<text x="224" y="470" text-anchor="middle" class="">화면으로 판단 가능?</text>
+<rect x="548" y="416" width="396" height="96" rx="6" fill="#1b4f9c" stroke="#3d4f72"/>
+<text x="746.0" y="459.0" text-anchor="middle" class="white">Tier 3　Vision</text>
+<text x="746.0" y="486.0" text-anchor="middle" class="sub white">창 크롭 · 10 × 10 눈금 · 좌표 0–1000</text>
+<rect x="84" y="576" width="280" height="48" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="224.0" y="606.0" text-anchor="middle" class="">사용자에게 위임</text>
+<text x="1122" y="244" text-anchor="middle" class="">선택한 액션</text>
+<text x="1122" y="284" text-anchor="middle" class="">승인 정책 적용</text>
+<text x="1122" y="328" text-anchor="middle" class="sub">실행 후 결과 확인</text>
+<path d="M40 644H1240" stroke="#9daec6"/>
+<text x="44" y="684" text-anchor="start" class="sub">마름모  경로 선택     /     사각형  실행 수단     /     비전 클릭이 빗나가면 후보 지점 주변 300 × 300 영역을 확대합니다.</text>
+</svg>
+</div>
+<p>
+<a href="#top">목차로 ↑</a>
+</p>
+</section>
+<section id="p4">
+<b>04 / 06　스트리밍</b>
+<h2>비교 기준: GOAT의 비전 액션 응답 시간</h2>
+<p>Phase 0에서는 액션을 실행하지 않고 좌표를 채점합니다. 아래 승인과 실행은 Phase 3에서 연결됩니다.</p>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="nirm-4-title nirm-4-desc">
+<title id="nirm-4-title">SSE에서 완전한 액션을 얻는 시점을 측정합니다</title>
+<desc id="nirm-4-desc">Phase 0에서는 액션을 실행하지 않고 좌표를 채점합니다. 아래 승인과 실행은 Phase 3에서 연결됩니다.</desc>
+<defs>
+<pattern id="g4" width="20" height="20" patternUnits="userSpaceOnUse">
+<circle cx="2" cy="2" r=".9" fill="#c5d2e4"/>
+</pattern>
+<marker id="nirm-4" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+<path d="M0 0L7 3.5L0 7Z" fill="#3d4f72"/>
+</marker>
+</defs>
+<rect width="1280" height="720" fill="url(#g4)"/>
+<path d="M160 104V616" class="edge dash"/>
+<path d="M480 104V616" class="edge dash"/>
+<path d="M800 104V616" class="edge dash"/>
+<path d="M1120 104V616" class="edge dash"/>
+<path d="M160 172H480" class="edge " marker-end="url(#nirm-4)"/>
+<rect x="216.0" y="141" width="208" height="22" fill="#f4f7fb"/>
+<text x="320" y="158" text-anchor="middle" class="sub">이미지 + 추론 OFF</text>
+<path d="M480 240H160" class="edge dash" marker-end="url(#nirm-4)"/>
+<rect x="248.0" y="209" width="144" height="22" fill="#f4f7fb"/>
+<text x="320" y="226" text-anchor="middle" class="sub">첫 콘텐츠 토큰</text>
+<path d="M480 308H160" class="edge dash" marker-end="url(#nirm-4)"/>
+<rect x="256.0" y="277" width="128" height="22" fill="#f4f7fb"/>
+<text x="320" y="294" text-anchor="middle" class="sub">JSON 조각</text>
+<path d="M160 376H800" class="edge " marker-end="url(#nirm-4)"/>
+<rect x="424.0" y="345" width="112" height="22" fill="#f4f7fb"/>
+<text x="480" y="362" text-anchor="middle" class="sub">완성된 액션</text>
+<path d="M800 444H160" class="edge dash" marker-end="url(#nirm-4)"/>
+<rect x="432.0" y="413" width="96" height="22" fill="#f4f7fb"/>
+<text x="480" y="430" text-anchor="middle" class="sub">승인 결과</text>
+<path d="M160 512H1120" class="edge " marker-end="url(#nirm-4)"/>
+<rect x="552.0" y="481" width="176" height="22" fill="#f4f7fb"/>
+<text x="640" y="498" text-anchor="middle" class="sub">허용된 액션만 실행</text>
+<path d="M1120 580H160" class="edge dash" marker-end="url(#nirm-4)"/>
+<rect x="568.0" y="549" width="144" height="22" fill="#f4f7fb"/>
+<text x="640" y="566" text-anchor="middle" class="sub">화면 변화 확인</text>
+<rect x="40" y="40" width="240" height="64" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="160.0" y="78.0" text-anchor="middle" class="">컨트롤러</text>
+<rect x="360" y="40" width="240" height="64" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="480.0" y="78.0" text-anchor="middle" class="">GOAT API</text>
+<rect x="680" y="40" width="240" height="64" rx="6" fill="#1b4f9c" stroke="#3d4f72"/>
+<text x="800.0" y="78.0" text-anchor="middle" class="white">검증 · 승인</text>
+<rect x="1000" y="40" width="240" height="64" rx="6" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1120.0" y="78.0" text-anchor="middle" class="">실행기</text>
+<path d="M40 644H1240" stroke="#9daec6"/>
+<text x="44" y="684" text-anchor="start" class="sub">실선  호출     /     점선  응답     /     JSON 모드에서는 한 줄 step_check를 첫 필드로, action을 다음 필드로 검증합니다.</text>
+</svg>
+</div>
+<p>
+<a href="#top">목차로 ↑</a>
+</p>
+</section>
+<section id="p5">
+<b>05 / 06　복구와 승인</b>
+<h2>승인 거절과 실행 실패는 다른 상태입니다</h2>
+<p>삭제·전송·결제·위험 셸 명령은 승인 전 대기합니다. 실행에 실패하면 복구를 시도하고 세 번째 실패에서 사용자에게 넘깁니다.</p>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="nirm-5-title nirm-5-desc">
+<title id="nirm-5-title">승인 거절과 실행 실패는 다른 상태입니다</title>
+<desc id="nirm-5-desc">삭제·전송·결제·위험 셸 명령은 승인 전 대기합니다. 실행에 실패하면 복구를 시도하고 세 번째 실패에서 사용자에게 넘깁니다.</desc>
+<defs>
+<pattern id="g5" width="20" height="20" patternUnits="userSpaceOnUse">
+<circle cx="2" cy="2" r=".9" fill="#c5d2e4"/>
+</pattern>
+<marker id="nirm-5" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+<path d="M0 0L7 3.5L0 7Z" fill="#3d4f72"/>
+</marker>
+</defs>
+<rect width="1280" height="720" fill="url(#g5)"/>
+<path d="M312 152H472" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="364.0" y="121" width="56" height="22" fill="#f4f7fb"/>
+<text x="392" y="138" text-anchor="middle" class="sub">위험</text>
+<path d="M732 152H952" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="814.0" y="121" width="56" height="22" fill="#f4f7fb"/>
+<text x="842" y="138" text-anchor="middle" class="sub">거절</text>
+<path d="M602 200V304" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="616.0" y="239" width="56" height="22" fill="#f4f7fb"/>
+<text x="644" y="256" text-anchor="middle" class="sub">승인</text>
+<path d="M732 352H952" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="814.0" y="321" width="56" height="22" fill="#f4f7fb"/>
+<text x="842" y="338" text-anchor="middle" class="sub">성공</text>
+<path d="M602 400V504" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="616.0" y="439" width="56" height="22" fill="#f4f7fb"/>
+<text x="644" y="456" text-anchor="middle" class="sub">실패</text>
+<path d="M732 552H952" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="814.0" y="521" width="56" height="22" fill="#f4f7fb"/>
+<text x="842" y="538" text-anchor="middle" class="sub">3회</text>
+<path d="M472 552H312" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="352.0" y="521" width="80" height="22" fill="#f4f7fb"/>
+<text x="392" y="538" text-anchor="middle" class="sub">1–2회</text>
+<path d="M224 200V344Q224 352 232 352H472" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="300.0" y="321" width="96" height="22" fill="#f4f7fb"/>
+<text x="348" y="338" text-anchor="middle" class="sub">일반 액션</text>
+<path d="M140 504V200" class="edge " marker-end="url(#nirm-5)"/>
+<rect x="52.0" y="387" width="64" height="22" fill="#f4f7fb"/>
+<text x="84" y="404" text-anchor="middle" class="sub">재검사</text>
+<rect x="52" y="104" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="182.0" y="147.0" text-anchor="middle" class="">정책 검사</text>
+<text x="182.0" y="174.0" text-anchor="middle" class="sub">위험도 분류</text>
+<rect x="472" y="104" width="260" height="96" rx="20" fill="#1b4f9c" stroke="#3d4f72"/>
+<text x="602.0" y="147.0" text-anchor="middle" class="white">승인 대기</text>
+<text x="602.0" y="174.0" text-anchor="middle" class="sub white">사용자 결정</text>
+<rect x="952" y="104" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1082.0" y="147.0" text-anchor="middle" class="">중단</text>
+<text x="1082.0" y="174.0" text-anchor="middle" class="sub">실행하지 않음</text>
+<rect x="472" y="304" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="602.0" y="347.0" text-anchor="middle" class="">실행</text>
+<text x="602.0" y="374.0" text-anchor="middle" class="sub">결과 재관찰</text>
+<rect x="952" y="304" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1082.0" y="347.0" text-anchor="middle" class="">완료</text>
+<text x="1082.0" y="374.0" text-anchor="middle" class="sub">목표 상태 확인</text>
+<rect x="472" y="504" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="602.0" y="547.0" text-anchor="middle" class="">실패 누적</text>
+<text x="602.0" y="574.0" text-anchor="middle" class="sub">같은 작업 기준</text>
+<rect x="952" y="504" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="1082.0" y="547.0" text-anchor="middle" class="">사용자 위임</text>
+<text x="1082.0" y="574.0" text-anchor="middle" class="sub">자동 실행 정지</text>
+<rect x="52" y="504" width="260" height="96" rx="20" fill="#f4f7fb" stroke="#3d4f72"/>
+<text x="182.0" y="547.0" text-anchor="middle" class="">로컬 복구</text>
+<text x="182.0" y="574.0" text-anchor="middle" class="sub">비전 → Esc → 스크롤</text>
+<path d="M40 644H1240" stroke="#9daec6"/>
+<text x="44" y="684" text-anchor="start" class="sub">복구 후에도 새 액션은 정책 검사를 다시 거칩니다. 호스트 킬 스위치는 모든 상태에서 박스 전체를 종료합니다.</text>
+</svg>
+</div>
+<p>
+<a href="#top">목차로 ↑</a>
+</p>
+</section>
+<section id="p6">
+<b>06 / 06　로드맵</b>
+<h2>단계별로 무엇을 확인해야 다음으로 넘어갈 수 있나</h2>
+<p><b>다음 단계 · Phase 01</b>　Niri 위 손님이 아니라 Niri와 같은 레벨의 독자 컴포지터 <b>nirm</b>(저장소 <b>nirm-desktop</b>)을 중첩 실행부터 만듭니다. Niri는 데일리로 유지하고, Codex 멀티턴 오케스트레이터는 뒤로 미룹니다.</p>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-labelledby="nirm-6-title nirm-6-desc">
+<title id="nirm-6-title">단계별로 무엇을 확인해야 다음으로 넘어갈 수 있나</title>
+<desc id="nirm-6-desc">음성 기준선 다음에 NIRM Desktop 컴포지터를 만들고, 에이전트 방과 요약 HUD, 시각과 음성을 결합한 출력, 승인과 격리를 차례로 연결합니다.</desc>
+<defs>
+<pattern id="g6" width="20" height="20" patternUnits="userSpaceOnUse">
+<circle cx="2" cy="2" r=".9" fill="#c5d2e4"/>
+</pattern>
+<marker id="nirm-6" markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
+<path d="M0 0L7 3.5L0 7Z" fill="#3d4f72"/>
+</marker>
+</defs>
+<rect width="1280" height="720" fill="url(#g6)"/>
+<path d="M172 176H1108" class="edge"/>
+<circle cx="172" cy="176" r="36" stroke="#1b4f9c" fill="#f4f7fb"/>
+<text x="172" y="186" text-anchor="middle" class="big">0</text>
+<text x="172" y="100" text-anchor="middle" class="tag">PHASE 00</text>
+<text x="172" y="280" text-anchor="middle" class="">음성 및 모델 기준선</text>
+<text x="172" y="316" text-anchor="middle" class="sub">Cohere 2 · GOAT</text>
+<path d="M40 364h264" stroke="#b4c2d6"/>
+<text x="172" y="396" text-anchor="middle" class="sub">로컬 받아쓰기 · 사용 통계</text>
+<path d="M40 432h264" stroke="#b4c2d6"/>
+<text x="172" y="464" text-anchor="middle" class="sub">유효 JSON 비율과 클릭 적중률</text>
+<path d="M40 500h264" stroke="#b4c2d6"/>
+<text x="172" y="532" text-anchor="middle" class="sub">첫 토큰·액션 완성 p50 / p95</text>
+<circle cx="484" cy="176" r="36" stroke="#1b4f9c" fill="#1b4f9c"/>
+<text x="484" y="186" text-anchor="middle" class="big white">1</text>
+<text x="484" y="100" text-anchor="middle" class="tag">PHASE 01</text>
+<text x="484" y="280" text-anchor="middle" class="">NIRM Desktop 코어</text>
+<text x="484" y="316" text-anchor="middle" class="sub">Smithay · 독자 컴포지터 nirm</text>
+<path d="M352 364h264" stroke="#b4c2d6"/>
+<text x="484" y="396" text-anchor="middle" class="sub">Niri 창 안 중첩 실행부터</text>
+<path d="M352 432h264" stroke="#b4c2d6"/>
+<text x="484" y="464" text-anchor="middle" class="sub">창 · 입력 · 포커스 · 종료</text>
+<path d="M352 500h264" stroke="#b4c2d6"/>
+<text x="484" y="532" text-anchor="middle" class="sub">에이전트가 직접 빌드·검증</text>
+<circle cx="796" cy="176" r="36" stroke="#1b4f9c" fill="#f4f7fb"/>
+<text x="796" y="186" text-anchor="middle" class="big">2</text>
+<text x="796" y="100" text-anchor="middle" class="tag">PHASE 02</text>
+<text x="796" y="280" text-anchor="middle" class="">에이전트 방과 HUD</text>
+<text x="796" y="316" text-anchor="middle" class="sub">사람 평면 · 별도 좌석</text>
+<path d="M664 364h264" stroke="#b4c2d6"/>
+<text x="796" y="396" text-anchor="middle" class="sub">숨은 작업공간 · 라이브 타일</text>
+<path d="M664 432h264" stroke="#b4c2d6"/>
+<text x="796" y="464" text-anchor="middle" class="sub">승인 필요할 때만 개입</text>
+<path d="M664 500h264" stroke="#b4c2d6"/>
+<text x="796" y="532" text-anchor="middle" class="sub">사람 입력 우선 · 복귀</text>
+<circle cx="1108" cy="176" r="36" stroke="#1b4f9c" fill="#f4f7fb"/>
+<text x="1108" y="186" text-anchor="middle" class="big">3</text>
+<text x="1108" y="100" text-anchor="middle" class="tag">PHASE 03</text>
+<text x="1108" y="280" text-anchor="middle" class="">시각+음성 출력</text>
+<text x="1108" y="316" text-anchor="middle" class="sub">짧은 음성 · 구조화 화면</text>
+<path d="M976 364h264" stroke="#b4c2d6"/>
+<text x="1108" y="396" text-anchor="middle" class="sub">카드 · 흐름도 · 차트 · 전후 비교</text>
+<path d="M976 432h264" stroke="#b4c2d6"/>
+<text x="1108" y="464" text-anchor="middle" class="sub">A2UI · HTML/SVG 샌드박스 검토</text>
+<path d="M976 500h264" stroke="#b4c2d6"/>
+<text x="1108" y="532" text-anchor="middle" class="sub">승인 UI는 컴포지터가 직접 그림</text>
+<path d="M40 644H1240" stroke="#9daec6"/>
+<text x="44" y="684" text-anchor="start" class="sub">이후 Phase 04 승인·격리·감사 → Phase 05 대화·비동기 위임(보류). Niri는 데일리로 유지하며 중첩 검증 뒤 전환을 판단합니다.</text>
+</svg>
+</div>
+<p>
+<a href="#top">목차로 ↑</a>
+</p>
+</section>
+<footer>
+<b>REFERENCES</b>
+<p>
+Command Code Provider API　·　DeepSeek V4.1 Flash　·　DeepSeek Thinking Mode
+</p>
+</footer>
+</body>
+</html>

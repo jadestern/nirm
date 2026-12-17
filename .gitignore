@@ -1,0 +1,9 @@
+.venv/
+.qwen/
+__pycache__/
+*.pyc
+.audio/
+config/phrases.local.json
+*.wav
+*.sqlite3
+target/

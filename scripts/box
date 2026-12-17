@@ -1,0 +1,59 @@
+#!/usr/bin/bash
+set -euo pipefail
+umask 077
+root=$(realpath "$(dirname "$0")/..")
+run=${XDG_RUNTIME_DIR:?}/nirm
+unit=nirm-box.scope
+case ${1:-} in
+  kill) exec systemctl --user kill --kill-whom=all --signal=KILL "$unit";;
+  down) exec systemctl --user stop "$unit";;
+  status) exec systemctl --user status "$unit";;
+  view) exec vncviewer -AcceptClipboard=0 -SendClipboard=0 "$run/view/desktop.sock";;
+  up)
+    missing=()
+    for exe in sway swaymsg wayvnc foot bwrap jq xdg-dbus-proxy; do
+      command -v "$exe" >/dev/null || missing+=("$exe")
+    done
+    if ((${#missing[@]})); then
+      echo "Missing: ${missing[*]}" >&2
+      exit 1
+    fi
+    gpu=${NIRM_GPU:-/dev/dri/renderD128}
+    [[ $gpu =~ ^/dev/dri/renderD[0-9]+$ && -c $gpu && -w $gpu ]] || exit 1
+    exec systemd-run --user --scope --slice=agent-box.slice --unit="$unit" \
+      -p "MemoryMax=${NIRM_MEMORY:-4G}" -p "CPUQuota=${NIRM_CPU:-200%}" \
+      /usr/bin/env -i PATH=/usr/bin XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+      DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:?}" \
+      bash "$root/scripts/box" session "$gpu"
+    ;;
+  session) ;;
+  *) echo 'bash scripts/box up|view|status|down|kill'; exit 2;;
+esac
+
+gpu=$2
+mkdir -p "$run/view"
+rm -f "$run/bus" "$run/view/desktop.sock"
+xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" "$run/bus" --filter &
+proxy=$!
+trap 'kill "$proxy" 2>/dev/null || true' EXIT
+for ((i=0;i<100;i++)); do
+  [[ -S $run/bus ]] && break
+  sleep .02
+done
+[[ -S $run/bus ]] || exit 1
+mounts=()
+for f in fonts passwd group localtime ld.so.cache; do
+  [[ ! -e /etc/$f ]] || mounts+=(--ro-bind "/etc/$f" "/etc/$f")
+done
+bwrap --unshare-all --die-with-parent --new-session --clearenv --cap-drop ALL \
+  --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+  --symlink usr/lib /lib64 --symlink usr/bin /sbin "${mounts[@]}" \
+  --proc /proc --dev /dev --dev-bind "$gpu" "$gpu" --ro-bind /sys /sys \
+  --tmpfs /tmp --dir /home/agent --perms 0700 --dir /run/box \
+  --ro-bind "$run/bus" /run/bus --bind "$run/view" /run/view \
+  --ro-bind "$root/config/sway.conf" /box.conf \
+  --setenv HOME /home/agent --setenv PATH /usr/bin --setenv LANG C.UTF-8 \
+  --setenv XDG_RUNTIME_DIR /run/box --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/bus \
+  --setenv WLR_BACKENDS headless --setenv WLR_HEADLESS_OUTPUTS 1 \
+  --setenv WLR_RENDERER gles2 --setenv WLR_RENDER_DRM_DEVICE "$gpu" \
+  --chdir /home/agent sway -c /box.conf </dev/null
