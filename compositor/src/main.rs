@@ -25,13 +25,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.peek().map(String::as_str) {
         Some("msg") => {
             args.next();
-            if args.next().as_deref() != Some("windows") || args.next().is_some() {
-                return Err("Usage: nirm msg windows".into());
-            }
-            return ipc::print_windows();
+            return ipc::message(args.collect());
         }
         Some("-h" | "--help") => {
-            println!("nirm [--split] [COMMAND [ARGS...]]\nnirm msg windows");
+            println!("nirm [--split] [COMMAND [ARGS...]]\nnirm msg windows | status | focus <id>");
             return Ok(());
         }
         _ => {}
@@ -51,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = NirmState::new(&mut event_loop, display);
     let mut data = CalloopData {
         state,
+        ipc: Default::default(),
         display_handle,
     };
 
@@ -143,6 +141,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 data.state.relayout();
             }
+            WinitEvent::Focus(focused) => {
+                if data.state.host_focused != focused {
+                    data.state.host_focused = focused;
+                    data.state.revision += 1;
+                }
+            }
             WinitEvent::Input(event) => {
                 data.state.process_input_event(event);
             }
@@ -190,10 +194,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             WinitEvent::CloseRequested => {
                 data.state.request_shutdown();
             }
-            _ => {}
         })?;
 
     event_loop.run(None, &mut data, |data| {
+        data.ipc.dispatch(&mut data.state);
         data.state.space.refresh();
         data.state.popups.cleanup();
         let _ = data.display_handle.flush_clients();

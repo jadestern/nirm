@@ -61,6 +61,7 @@ impl Lifecycle {
 impl NirmState {
     pub fn request_shutdown(&mut self) {
         if self.lifecycle.begin(Instant::now()) {
+            self.revision += 1;
             info!("Requesting a clean shutdown");
             for window in self.space.elements() {
                 if let Some(surface) = window.toplevel() {

@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::process::Command;
 
@@ -17,6 +17,9 @@ fn window_query_uses_selected_socket_without_starting_a_display() {
     let bytes = serde_json::to_vec(&expected).unwrap();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
+        let mut request = String::new();
+        stream.read_to_string(&mut request).unwrap();
+        assert_eq!(request, r#"{"op":"windows"}"#);
         stream.write_all(&bytes).unwrap();
     });
     let output = nirm()
@@ -37,6 +40,8 @@ fn no_session_and_unknown_commands_fail_without_spawning_a_window() {
     let dir = tempfile::tempdir().unwrap();
     for (args, expected) in [
         (vec!["msg", "windows"], "No running nirm session"),
+        (vec!["msg", "focus", "-1"], "Usage: nirm msg windows"),
+        (vec!["msg", "focus"], "Usage: nirm msg windows"),
         (vec!["msg", "unknown"], "Usage: nirm msg windows"),
         (vec!["msg", "windows", "extra"], "Usage: nirm msg windows"),
     ] {

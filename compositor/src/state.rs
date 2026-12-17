@@ -16,6 +16,7 @@ use smithay::wayland::socket::ListeningSocketSource;
 
 pub struct CalloopData {
     pub state: NirmState,
+    pub ipc: crate::ipc::Pending,
     pub display_handle: DisplayHandle,
 }
 
@@ -24,6 +25,8 @@ pub struct NirmState {
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
+    pub host_focused: bool,
+    pub revision: u64,
     pub last_window_id: u64,
     pub space: Space<Window>,
     pub popups: PopupManager,
@@ -60,6 +63,8 @@ impl NirmState {
             lifecycle: Default::default(),
             socket_name,
             display_handle,
+            host_focused: false,
+            revision: 0,
             last_window_id: 0,
             space: Space::default(),
             popups: PopupManager::default(),

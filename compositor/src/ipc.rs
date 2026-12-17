@@ -1,11 +1,14 @@
-//! Read-only local IPC. Each connection receives one JSON snapshot, then EOF.
+//! One JSON request and response per local stream, each terminated by EOF.
+use serde::{Deserialize, Serialize};
+use smithay::utils::SERIAL_COUNTER;
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithay::reexports::calloop::EventLoop;
@@ -55,6 +58,93 @@ fn windows(state: &NirmState) -> Value {
     Value::Array(rows)
 }
 
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Guard {
+    session: u32,
+    revision: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+enum Request {
+    Windows,
+    Status,
+    Focus { id: u64, guard: Option<Guard> },
+}
+
+fn handle(state: &mut NirmState, request: Request) -> Value {
+    let current = Guard {
+        session: std::process::id(),
+        revision: state.revision,
+    };
+    match request {
+        Request::Windows => windows(state),
+        Request::Status => json!({
+            "guard": current, "host_focused": state.host_focused,
+            "closing": state.lifecycle.closing(), "windows": windows(state),
+        }),
+        Request::Focus { id, guard } => {
+            if state.lifecycle.closing()
+                || guard.is_some_and(|g| !state.host_focused || g != current)
+            {
+                return json!({"error": "Session or focus changed"});
+            }
+            let Some(window) = state
+                .ordered_windows()
+                .into_iter()
+                .find(|w| window_id(w).0 == id)
+            else {
+                return json!({"error": "Unknown window"});
+            };
+            state.focus_window(Some(&window), SERIAL_COUNTER.next_serial());
+            json!({"id": id})
+        }
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    bytes: Vec<u8>,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+pub struct Pending(Vec<Client>);
+
+impl Pending {
+    // Drain after input events. The compositor's lifecycle timer also wakes us
+    // every 100ms even if the host has suspended redraws.
+    pub fn dispatch(&mut self, state: &mut NirmState) {
+        self.0.retain_mut(|client| {
+            if Instant::now() >= client.deadline {
+                return false;
+            }
+            let mut chunk = [0; 512];
+            loop {
+                match client.stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) if client.bytes.len() + n <= 512 => {
+                        client.bytes.extend_from_slice(&chunk[..n])
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                    _ => return false,
+                }
+            }
+            if !client.bytes.is_empty() {
+                let reply = match serde_json::from_slice(&client.bytes) {
+                    Ok(request) => handle(state, request),
+                    Err(_) => json!({"error": "Invalid request"}),
+                };
+                if let Err(err) = client.stream.write_all(reply.to_string().as_bytes()) {
+                    tracing::debug!(%err, "Could not return IPC reply");
+                }
+            }
+            false
+        });
+    }
+}
+
 pub fn listen(
     event_loop: &mut EventLoop<CalloopData>,
     display: &str,
@@ -64,13 +154,13 @@ pub fn listen(
     let socket = ListeningSocketSource::with_name(&name)?;
     event_loop
         .handle()
-        .insert_source(socket, |mut stream, _, data| {
-            // A slow or disconnected reader must not stall keyboard and redraw events.
-            if let Err(err) = stream
-                .set_nonblocking(true)
-                .and_then(|_| stream.write_all(windows(&data.state).to_string().as_bytes()))
-            {
-                tracing::debug!(%err, "Could not return window list");
+        .insert_source(socket, |stream, _, data| {
+            if data.ipc.0.len() < 32 && stream.set_nonblocking(true).is_ok() {
+                data.ipc.0.push(Client {
+                    stream,
+                    bytes: Vec::new(),
+                    deadline: Instant::now() + Duration::from_secs(1),
+                });
             }
         })?;
     Ok(runtime_dir()?.join(name))
@@ -119,15 +209,30 @@ fn discover(dir: &Path) -> io::Result<UnixStream> {
         .ok_or_else(|| io::Error::other("No running nirm session found"))
 }
 
-pub fn print_windows() -> Result<(), Box<dyn std::error::Error>> {
-    let stream = match env::var_os("NIRM_SOCKET") {
+pub fn message(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let usage = "Usage: nirm msg windows | status | focus <id>";
+    let request = match args.as_slice() {
+        [op] if op == "windows" => Request::Windows,
+        [op] if op == "status" => Request::Status,
+        [op, id] if op == "focus" => Request::Focus {
+            id: id.parse().map_err(|_| usage)?,
+            guard: None,
+        },
+        _ => return Err(usage.into()),
+    };
+    let mut stream = match env::var_os("NIRM_SOCKET") {
         Some(path) => UnixStream::connect(path)?,
         None => discover(&runtime_dir()?)?,
     };
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(&serde_json::to_vec(&request)?)?;
+    stream.shutdown(Shutdown::Write)?;
     let mut buf = Vec::new();
     stream.take(4 * 1024 * 1024).read_to_end(&mut buf)?;
-    let list: Vec<Value> = serde_json::from_slice(&buf)?;
+    let list: Value = serde_json::from_slice(&buf)?;
+    if let Some(err) = list.get("error").and_then(Value::as_str) {
+        return Err(err.to_owned().into());
+    }
     println!("{}", serde_json::to_string_pretty(&list)?);
     Ok(())
 }
@@ -136,6 +241,17 @@ pub fn print_windows() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn reject_incomplete_guards_and_unknown_actions() {
+        for text in [
+            r#"{"op":"focus","id":1,"guard":{"session":7}}"#,
+            r#"{"op":"focus","id":1,"revision":2}"#,
+            r#"{"op":"type","text":"abc"}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(text).is_err());
+        }
+    }
 
     #[test]
     fn discover_ignores_unrelated_and_stale_sockets() {

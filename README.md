@@ -4,7 +4,7 @@
 
 [단계별 목표와 첫 음성 명령의 완료 기준](ROADMAP.md)을 참고한다.
 
-- **현재** — `compositor/`에서 중첩 Wayland 창을 실행하고 Ghostty 두 창의 포커스와 배치를 조회할 수 있다.
+- **현재** — `compositor/`에서 중첩 Wayland 창을 실행하고 Ghostty 두 창의 포커스와 배치를 조회하고 창 ID로 포커스를 옮길 수 있다.
 - **다음** — 바깥 Niri의 기존 받아쓰기를 유지하고, 안쪽 NIRM 전용 프로그램이 한 문장을 로컬에서 해석해 포커스를 옮기도록 만든다. 음성 창 제어는 아직 설계 단계다.
 - **이후** — 한 에이전트의 마우스·키보드 조작 범위를 넓힌 뒤 여러 에이전트의 입력과 작업공간을 분리한다.
 
@@ -26,16 +26,21 @@ cargo run --release -- --split # Ghostty 두 창
 - `--split`은 시작 앱을 두 번 실행한다. 창은 생성 순서대로 가로로 나뉜다. 창을 클릭하면 위치를 유지하면서 키보드 포커스가 이동한다.
 - 왼쪽과 오른쪽 Ghostty에 각각 `echo left`, `echo right`를 입력한다. 한쪽에서 `exit`하면 남은 창이 전체 너비를 차지하고 바로 입력을 받는다.
 
-### 창 상태 조회
+### 창 상태 조회와 포커스 제어
 
 `nirm` 실행 중 다른 터미널에서 저장소의 `compositor/`로 이동해 조회한다.
 
 ```sh
 ./target/release/nirm msg windows
+./target/release/nirm msg status
+./target/release/nirm msg focus 1  # 목록에서 확인한 창 ID
+./target/release/nirm msg windows
 ```
 
 - 결과는 왼쪽부터 정렬한 JSON 배열이다. 창마다 세션 내 고유 `id`, `app_id`, `title`, 키보드 포커스 `focused`, 논리 좌표 `x`, `y`와 `width`, `height`가 나온다. 열린 창이 없으면 `[]`다.
-- 조회는 읽기 전용이다. nirm이 띄운 프로세스는 해당 세션의 `NIRM_SOCKET`을 상속한다. 외부에서 세션이 여러 개 보이면 시작 로그에 표시된 경로로 `NIRM_SOCKET`을 지정한다.
+- `status`는 바깥에서 중첩 창을 선택했는지 나타내는 `host_focused`, 종료 중인지 나타내는 `closing`, 세션과 변경 번호 `guard`, 창 목록 `windows`를 반환한다. `focus`는 중첩 세션 내부 키보드 포커스만 바꾼다.
+- 로컬 소켓은 연결마다 JSON 요청과 응답을 하나씩 주고받는다. 쓰기 쪽을 닫아 요청의 끝을 알린다. 자동화는 `{"op":"focus","id":1,"guard":{"session":123,"revision":4}}`처럼 직전 `status`의 guard를 포함한다. 중간에 클릭, 재배치, 호스트 포커스 변경이 있으면 거부한다.
+- nirm이 띄운 프로세스는 해당 세션의 `NIRM_SOCKET`을 상속한다. 외부에서 세션이 여러 개 보이면 시작 로그에 표시된 경로로 `NIRM_SOCKET`을 지정한다.
 - `cargo test --locked`로 종료 처리, 배치, 소켓 선택과 CLI를 검사한다. 실제 창 테스트는 `--split`으로 시작하고, 양쪽을 번갈아 클릭한 뒤 같은 명령으로 포커스 이동과 남은 창의 크기를 확인한다.
 
 ### NIRM Desktop 방향

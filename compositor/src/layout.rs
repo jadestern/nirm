@@ -33,6 +33,7 @@ impl NirmState {
     }
 
     pub fn relayout(&mut self) {
+        self.revision += 1;
         let Some(area) = self
             .space
             .outputs()
@@ -66,6 +67,8 @@ impl NirmState {
     }
 
     pub fn focus_window(&mut self, window: Option<&Window>, serial: Serial) {
+        // A click on the current window also supersedes a pending command.
+        self.revision += 1;
         if let Some(window) = window {
             self.space.raise_element(window, true);
         }
