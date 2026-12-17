@@ -1,0 +1,142 @@
+mod handlers;
+mod state;
+
+use std::time::Duration;
+
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::winit::{self, WinitEvent};
+use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::wayland_server::Display;
+use smithay::utils::{Rectangle, Transform};
+use tracing::info;
+
+use crate::state::{CalloopData, NirmState};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "nirm=info,smithay=warn".into()),
+        )
+        .init();
+
+    let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
+    let display: Display<NirmState> = Display::new()?;
+    let display_handle = display.handle();
+
+    let state = NirmState::new(&mut event_loop, display);
+    let mut data = CalloopData {
+        state,
+        display_handle,
+    };
+
+    let (mut backend, winit_evt_loop) = winit::init::<GlesRenderer>()?;
+
+    let mode = Mode {
+        size: backend.window_size(),
+        refresh: 60_000,
+    };
+
+    let output = Output::new(
+        "nirm-nested".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "NIRM".into(),
+            model: "Nested".into(),
+        },
+    );
+    let _global = output.create_global::<NirmState>(&data.display_handle);
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Flipped180),
+        None,
+        Some((0, 0).into()),
+    );
+    output.set_preferred(mode);
+    data.state.space.map_output(&output, (0, 0));
+
+    let mut damage_tracker = OutputDamageTracker::from_output(&output);
+
+    let socket_name = data.state.socket_name.clone();
+    info!(
+        "NIRM compositor listening on WAYLAND_DISPLAY={}",
+        socket_name.to_string_lossy()
+    );
+
+    let start_time = std::time::Instant::now();
+    let loop_signal = event_loop.get_signal();
+
+    event_loop.handle().insert_source(winit_evt_loop, move |event, _, data| {
+        match event {
+            WinitEvent::Resized { size, .. } => {
+                output.change_current_state(
+                    Some(Mode {
+                        size,
+                        refresh: 60_000,
+                    }),
+                    None,
+                    None,
+                    None,
+                );
+            }
+            WinitEvent::Redraw => {
+                let size = backend.window_size();
+                let damage = Rectangle::from_size(size);
+
+                {
+                    let (renderer, mut framebuffer) = backend.bind().unwrap();
+                    smithay::desktop::space::render_output::<
+                        _,
+                        WaylandSurfaceRenderElement<GlesRenderer>,
+                        _,
+                        _,
+                    >(
+                        &output,
+                        renderer,
+                        &mut framebuffer,
+                        1.0,
+                        0,
+                        [&data.state.space],
+                        &[],
+                        &mut damage_tracker,
+                        [0.08, 0.09, 0.12, 1.0],
+                    )
+                    .unwrap();
+                }
+                backend.submit(Some(&[damage])).unwrap();
+
+                data.state.space.elements().for_each(|window| {
+                    window.send_frame(
+                        &output,
+                        start_time.elapsed(),
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                });
+
+                data.state.space.refresh();
+                data.state.popups.cleanup();
+                let _ = data.display_handle.flush_clients();
+
+                backend.window().request_redraw();
+            }
+            WinitEvent::CloseRequested => {
+                info!("Close requested, shutting down NIRM compositor");
+                loop_signal.stop();
+            }
+            _ => {}
+        }
+    })?;
+
+    event_loop.run(None, &mut data, |data| {
+        data.state.space.refresh();
+        data.state.popups.cleanup();
+        let _ = data.display_handle.flush_clients();
+    })?;
+
+    Ok(())
+}
