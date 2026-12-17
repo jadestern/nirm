@@ -27,6 +27,7 @@ pub struct NirmState {
 
     pub host_focused: bool,
     pub revision: u64,
+    pub text: crate::text::TextInputs,
     pub apps: crate::apps::Catalog,
     pub arrangement: crate::arrangement::Arrangement,
     pub last_window_id: u64,
@@ -64,6 +65,7 @@ impl NirmState {
         Self {
             lifecycle: Default::default(),
             socket_name,
+            text: crate::text::TextInputs::init(&display_handle),
             display_handle,
             host_focused: false,
             revision: 0,

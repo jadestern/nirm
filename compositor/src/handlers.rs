@@ -95,6 +95,7 @@ impl SeatHandler for NirmState {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.text.focus(focused);
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         smithay::wayland::selection::data_device::set_data_device_focus(dh, seat, client);

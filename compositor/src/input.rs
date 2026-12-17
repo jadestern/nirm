@@ -9,53 +9,132 @@ use smithay::utils::{Clock, Logical, Monotonic, Point, SERIAL_COUNTER};
 
 use crate::state::NirmState;
 
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+#[serde(rename_all = "lowercase", tag = "gesture", deny_unknown_fields)]
+pub enum Gesture {
+    Move,
+    Click,
+    Double,
+    Secondary,
+    Middle,
+    Drag { to: [i32; 2] },
+    Scroll { dx: i32, dy: i32 },
+}
+
 impl NirmState {
-    // Send a single primary click on our own seat. Restore the logical pointer
-    // before dispatching any physical button events from the host.
-    pub fn click_center(&mut self, window: &Window) -> Option<Point<f64, Logical>> {
-        let pointer = self.seat.get_pointer()?;
-        let keyboard = self.seat.get_keyboard()?;
-        if pointer.is_grabbed() || keyboard.is_grabbed() || !keyboard.pressed_keys().is_empty() {
+    pub fn seat_idle(&self) -> bool {
+        self.seat
+            .get_keyboard()
+            .is_some_and(|k| !k.is_grabbed() && k.pressed_keys().is_empty())
+            && self.seat.get_pointer().is_some_and(|p| !p.is_grabbed())
+    }
+
+    pub fn gesture(
+        &mut self,
+        window: &Window,
+        at: Option<[i32; 2]>,
+        gesture: Gesture,
+    ) -> Option<Point<f64, Logical>> {
+        if !self.seat_idle() {
             return None;
         }
-        let pos = self.space.element_location(window)?;
+        let pointer = self.seat.get_pointer()?;
+        let origin = self.space.element_location(window)?;
         let size = window.geometry().size;
-        let center = Point::from((pos.x + size.w / 2, pos.y + size.h / 2)).to_f64();
-        let (top, _) = self.space.element_under(center)?;
-        let under = self.surface_under(center)?;
-        if top != window || &under.0 != window.toplevel()?.wl_surface() {
+        let point = |[x, y]: [i32; 2]| {
+            if x < 0 || x >= size.w || y < 0 || y >= size.h {
+                return None;
+            }
+            let pos = Point::from((origin.x + x, origin.y + y)).to_f64();
+            if self.space.element_under(pos)?.0 != window {
+                return None;
+            }
+            Some(pos)
+        };
+        let start = point(at.unwrap_or([size.w / 2, size.h / 2]))?;
+        let endpoint = if let Gesture::Drag { to } = gesture {
+            Some(point(to)?)
+        } else {
+            None
+        };
+        if let Gesture::Scroll { dx, dy } = gesture {
+            if (dx == 0 && dy == 0) || dx.unsigned_abs() > 50 || dy.unsigned_abs() > 50 {
+                return None;
+            }
+        }
+        let under = self.surface_under(start)?;
+        if at.is_none() && &under.0 != window.toplevel()?.wl_surface() {
             return None;
         }
         let original = pointer.current_location();
-        let time = Clock::<Monotonic>::new().now().as_millis();
+        let clock = Clock::<Monotonic>::new();
         let motion = |location| MotionEvent {
             location,
-            time,
+            time: clock.now().as_millis(),
             serial: SERIAL_COUNTER.next_serial(),
         };
-        pointer.motion(self, Some(under), &motion(center));
+        pointer.motion(self, Some(under), &motion(start));
         pointer.frame(self);
-        const BTN_LEFT: u32 = 0x110;
-        for state in [ButtonState::Pressed, ButtonState::Released] {
-            let serial = SERIAL_COUNTER.next_serial();
-            if state == ButtonState::Pressed {
-                self.focus_window(Some(window), serial);
+        match gesture {
+            Gesture::Move => {
+                self.revision += 1;
+                return Some(start);
             }
-            pointer.button(
-                self,
-                &ButtonEvent {
-                    button: BTN_LEFT,
-                    state,
-                    serial,
-                    time,
-                },
-            );
-            pointer.frame(self);
+            Gesture::Scroll { dx, dy } => {
+                let mut axis = AxisFrame::new(clock.now().as_millis()).source(AxisSource::Wheel);
+                for (direction, amount) in [(Axis::Horizontal, dx), (Axis::Vertical, dy)] {
+                    if amount != 0 {
+                        axis = axis
+                            .value(direction, amount as f64 * 15.)
+                            .v120(direction, amount * 120);
+                    }
+                }
+                pointer.axis(self, axis);
+                pointer.frame(self);
+                self.revision += 1;
+            }
+            _ => {
+                let button = match gesture {
+                    Gesture::Secondary => 0x111,
+                    Gesture::Middle => 0x112,
+                    _ => 0x110,
+                };
+                let count = if matches!(gesture, Gesture::Double) {
+                    2
+                } else {
+                    1
+                };
+                self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+                for _ in 0..count {
+                    for state in [ButtonState::Pressed, ButtonState::Released] {
+                        if state == ButtonState::Released {
+                            if let Some(end) = endpoint {
+                                for step in 1..=12 {
+                                    let pos = start + (end - start).upscale(step as f64 / 12.);
+                                    let target = self.surface_under(pos);
+                                    pointer.motion(self, target, &motion(pos));
+                                    pointer.frame(self);
+                                }
+                            }
+                        }
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                button,
+                                state,
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time: clock.now().as_millis(),
+                            },
+                        );
+                        pointer.frame(self);
+                    }
+                }
+            }
         }
         let previous = self.surface_under(original);
         pointer.motion(self, previous, &motion(original));
         pointer.frame(self);
-        Some(center)
+        Some(start)
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {

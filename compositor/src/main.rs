@@ -3,9 +3,11 @@ mod arrangement;
 mod handlers;
 mod input;
 mod ipc;
+mod keys;
 mod layout;
 mod lifecycle;
 mod state;
+mod text;
 
 use std::time::Duration;
 

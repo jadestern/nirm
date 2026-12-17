@@ -96,8 +96,22 @@ enum Request {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Action {
-    Layout { change: crate::arrangement::Change },
-    Close { confirm: bool },
+    Pointer {
+        at: Option<[i32; 2]>,
+        event: crate::input::Gesture,
+    },
+    Key {
+        keys: String,
+    },
+    Text {
+        text: String,
+    },
+    Layout {
+        change: crate::arrangement::Change,
+    },
+    Close {
+        confirm: bool,
+    },
 }
 
 fn act(state: &mut NirmState, id: u64, action: Action) -> Result<Value, &'static str> {
@@ -106,7 +120,25 @@ fn act(state: &mut NirmState, id: u64, action: Action) -> Result<Value, &'static
         .into_iter()
         .find(|w| window_id(w).0 == id)
         .ok_or("Unknown window")?;
+    if !state.seat_idle() {
+        return Err("Seat busy");
+    }
+    if !matches!(action, Action::Layout { .. })
+        && state
+            .arrangement
+            .expanded()
+            .is_some_and(|other| other != id)
+    {
+        return Err("Hidden window");
+    }
     match action {
+        Action::Pointer { at, event } => {
+            state
+                .gesture(&window, at, event)
+                .ok_or("Invalid point or event")?;
+        }
+        Action::Key { keys } => state.send_keys(&window, &keys, false)?,
+        Action::Text { text } => state.send_keys(&window, &text, true)?,
         Action::Layout { change } => {
             state.arrangement.change(id, change)?;
             state.relayout();
@@ -158,7 +190,7 @@ fn handle(state: &mut NirmState, request: Request) -> Value {
                 .ordered_windows()
                 .into_iter()
                 .find(|w| window_id(w).0 == id);
-            match target.and_then(|w| state.click_center(&w)) {
+            match target.and_then(|w| state.gesture(&w, None, crate::input::Gesture::Click)) {
                 Some(point) => json!({"id": id, "x": point.x, "y": point.y}),
                 None => json!({"error": "Target unavailable or seat busy"}),
             }
@@ -203,7 +235,7 @@ impl Pending {
             loop {
                 match client.stream.read(&mut chunk) {
                     Ok(0) => break,
-                    Ok(n) if client.bytes.len() + n <= 512 => {
+                    Ok(n) if client.bytes.len() + n <= 8192 => {
                         client.bytes.extend_from_slice(&chunk[..n])
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
