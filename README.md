@@ -217,3 +217,16 @@ bash scripts/box down
 ### 화면 관찰과 안쪽 상태 표시
 
 `hud`는 중첩 화면에만 잠깐 표시하는 비대화형 레이어다. Cairo와 한글 글꼴이 필요하다. `frame`은 최신 guard와 창 ID를 받아 보이는 대상 영역을 한 프레임 읽는다. 상태 표시를 그리기 전의 중첩 화면만 읽으며, 프레임을 자동 저장하지 않는다. `vision.py`는 로컬 Tesseract(eng+kor)로 텍스트와 좌표를 추출한다. 같은 문구가 여러 곳에 있거나 두 번 읽은 위치가 다르면 실행하지 않는다. OCR 결과는 명령으로 해석하지 않는다.
+
+### 에이전트 제어
+
+저장소 루트에서 `python agent_control.py --status`로 포커스가 있는 중첩 세션을 조회한다. `--frame`은 현재 창의 PPM을 표준 출력으로 반환한다. 인자 없이 실행하면 표준 입력에서 JSON 동작 하나 또는 최대 16개짜리 배열을 받아 순서대로 실행한다. 단계마다 상태를 조회하며 세션이나 사용자 입력이 바뀌면 중지한다. 이미 실행한 동작은 자동으로 되돌리지 않는다.
+
+```json
+[{"do":"focus","target":"right"},{"do":"maximize"},{"do":"find","label":"Continue"},{"do":"click","label":"Continue"}]
+```
+
+- `target`은 숫자 ID, `current`(기본), `left`, `right`, `middle`, `unique`다. `app`에는 앱 ID, 마지막 이름 또는 정확한 창 제목을 지정할 수 있다. 예를 들어 `{"do":"focus","target":"unique","app":"firefox"}`로 동일한 대상이 여럿이면 중단한다.
+- 창 동작은 `focus left right grow shrink equalize maximize unmaximize fullscreen unfullscreen restore`, `{"do":"close","confirm":true}`, `{"do":"launch","app":"ghostty"}`다.
+- 포인터 동작은 `move click double secondary middle drag scroll`이다. `at:[x,y]` 또는 `label`을 생략하면 창 중앙을 사용한다. 드래그는 `to:[x,y]`까지, 스크롤은 `dx`·`dy`별 최대 50칸까지 가능하다. `read`로 글자와 위치를 읽고 `find`로 고유한 `label`을 확인한다.
+- `{"do":"text","text":"안녕하세요"}`, `{"do":"key","keys":"ctrl+a"}`처럼 요청한다. 입력 전달 확인만으로 앱 내부 작업이 완료됐다고 판단할 수 없으므로 필요하면 `find`로 결과를 확인한다.

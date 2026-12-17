@@ -177,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .as_ref()
                         .and_then(|hud| hud.element(renderer, size.w, size.h));
                     let capture = data.ipc.capturing();
-                    for pass in 0..=usize::from(capture && overlay.is_some()) {
+                    for pass in 0..=usize::from(capture) {
                         let reading = capture && pass == 0;
                         let elements = if reading { &[][..] } else { overlay.as_slice() };
                         smithay::desktop::space::render_output(
