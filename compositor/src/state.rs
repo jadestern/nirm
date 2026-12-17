@@ -20,7 +20,7 @@ pub struct CalloopData {
 }
 
 pub struct NirmState {
-    pub start_time: std::time::Instant,
+    pub lifecycle: crate::lifecycle::Lifecycle,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
@@ -30,7 +30,7 @@ pub struct NirmState {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
-    pub output_manager_state: OutputManagerState,
+    _output_manager_state: OutputManagerState,
     pub seat_state: SeatState<NirmState>,
     pub data_device_state: DataDeviceState,
 
@@ -39,7 +39,6 @@ pub struct NirmState {
 
 impl NirmState {
     pub fn new(event_loop: &mut EventLoop<CalloopData>, display: Display<Self>) -> Self {
-        let start_time = std::time::Instant::now();
         let display_handle = display.handle();
 
         let compositor_state = CompositorState::new::<Self>(&display_handle);
@@ -57,7 +56,7 @@ impl NirmState {
         let socket_name = Self::init_wayland_listener(display, event_loop);
 
         Self {
-            start_time,
+            lifecycle: Default::default(),
             socket_name,
             display_handle,
             space: Space::default(),
@@ -65,7 +64,7 @@ impl NirmState {
             compositor_state,
             xdg_shell_state,
             shm_state,
-            output_manager_state,
+            _output_manager_state: output_manager_state,
             seat_state,
             data_device_state,
             seat,
@@ -95,7 +94,10 @@ impl NirmState {
                 |_, display, state| {
                     // Safety: we don't drop the display
                     unsafe {
-                        display.get_mut().dispatch_clients(&mut state.state).unwrap();
+                        display
+                            .get_mut()
+                            .dispatch_clients(&mut state.state)
+                            .unwrap();
                     }
                     Ok(PostAction::Continue)
                 },
@@ -112,11 +114,16 @@ impl NirmState {
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
         smithay::utils::Point<f64, smithay::utils::Logical>,
     )> {
-        self.space.element_under(pos).and_then(|(window, location)| {
-            window
-                .surface_under(pos - location.to_f64(), smithay::desktop::WindowSurfaceType::ALL)
-                .map(|(s, p)| (s, (p + location).to_f64()))
-        })
+        self.space
+            .element_under(pos)
+            .and_then(|(window, location)| {
+                window
+                    .surface_under(
+                        pos - location.to_f64(),
+                        smithay::desktop::WindowSurfaceType::ALL,
+                    )
+                    .map(|(s, p)| (s, (p + location).to_f64()))
+            })
     }
 }
 

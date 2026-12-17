@@ -4,18 +4,12 @@ use smithay::backend::input::{
 };
 use smithay::input::keyboard::{FilterResult, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
-use smithay::reexports::calloop::LoopSignal;
 use smithay::utils::SERIAL_COUNTER;
-use tracing::info;
 
 use crate::state::NirmState;
 
 impl NirmState {
-    pub fn process_input_event<I: InputBackend>(
-        &mut self,
-        event: InputEvent<I>,
-        loop_signal: &LoopSignal,
-    ) {
+    pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
@@ -28,15 +22,14 @@ impl NirmState {
                     event.state(),
                     serial,
                     time,
-                    |_, modifiers, handle| {
+                    |state, modifiers, handle| {
                         // Super+Q or Ctrl+Shift+Escape exits the nested compositor
                         let sym = handle.modified_sym();
                         if event.state() == smithay::backend::input::KeyState::Pressed
                             && ((modifiers.logo && sym == Keysym::q)
                                 || (modifiers.ctrl && modifiers.shift && sym == Keysym::Escape))
                         {
-                            info!("Exit shortcut pressed, stopping NIRM");
-                            loop_signal.stop();
+                            state.request_shutdown();
                             return FilterResult::Intercept(());
                         }
                         FilterResult::Forward
@@ -72,10 +65,8 @@ impl NirmState {
 
                 if ButtonState::Pressed == button_state {
                     let pos = pointer.current_location();
-                    if let Some((window, _)) = self
-                        .space
-                        .element_under(pos)
-                        .map(|(w, l)| (w.clone(), l))
+                    if let Some((window, _)) =
+                        self.space.element_under(pos).map(|(w, l)| (w.clone(), l))
                     {
                         self.space.raise_element(&window, true);
                         keyboard.set_focus(

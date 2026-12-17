@@ -25,8 +25,9 @@ cargo run --release
 ```
 
 - 시작 로그의 `WAYLAND_DISPLAY` 값은 중첩 세션이 자동으로 선택한 소켓이다.
-- 기본 앱은 Ghostty다. 앱에 인자를 전달하려면 `cargo run --release -- ghostty --gtk-single-instance=false`처럼 실행한다.
-- 바깥 창을 닫으면 컴포지터가 먼저 종료되어 Ghostty에 연결 종료 메시지가 표시될 수 있다.
+- 기본 앱은 별도 프로세스로 실행되는 Ghostty다. 앱에 인자를 전달하려면 `cargo run --release -- ghostty --gtk-single-instance=false`처럼 실행한다.
+- Ghostty에서 `exit`하면 nirm이 자식 프로세스를 정리하고 중첩 창은 유지한다.
+- 바깥 창을 닫거나 종료 단축키를 누르면 앱에 먼저 닫기를 요청한다. 5초 후에도 앱이 남아 있으면 세션을 유지한다. 확인 창을 처리한 뒤 필요하면 다시 종료한다.
 - 새 창에 키보드 포커스가 주어진다. Ghostty에서 `echo nirm123`을 입력해 확인한다. 중첩 창이 키 입력을 받는 동안 `Ctrl+Shift+Esc` 또는 `Super+Q`로 종료한다.
 - 창을 클릭하면 그 창이 맨 앞으로 오고 키보드 포커스가 이동한다. 포인터 이동과 스크롤도 앱에 전달한다.
 

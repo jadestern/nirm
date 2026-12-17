@@ -1,5 +1,6 @@
 mod handlers;
 mod input;
+mod lifecycle;
 mod state;
 
 use std::time::Duration;
@@ -9,10 +10,11 @@ use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::winit::{self, WinitEvent};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::Display;
 use smithay::utils::{Rectangle, Transform};
-use tracing::{error, info};
+use tracing::info;
 
 use crate::state::{CalloopData, NirmState};
 
@@ -71,26 +73,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Spawn ghostty (or user-provided command) inside the nested compositor
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (program, prog_args) = if args.is_empty() {
-        ("ghostty".to_string(), vec![])
+        (
+            "ghostty".to_string(),
+            vec!["--gtk-single-instance=false".into()],
+        )
     } else {
         (args[0].clone(), args[1..].to_vec())
     };
 
     info!("Spawning client: {program} {:?}", prog_args);
-    if let Err(err) = std::process::Command::new(&program)
+    let child = std::process::Command::new(&program)
         .args(&prog_args)
         .env("WAYLAND_DISPLAY", &socket_name)
         .env_remove("DISPLAY")
-        .spawn()
-    {
-        error!("Failed to spawn {program}: {err}");
-    }
+        .spawn()?;
+    data.state.lifecycle.track(child);
 
     let start_time = std::time::Instant::now();
     let loop_signal = event_loop.get_signal();
+    let interval = Duration::from_millis(100);
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(interval), move |_, _, data| {
+            let windows_open = data.state.space.elements().len() != 0;
+            if data
+                .state
+                .lifecycle
+                .tick(std::time::Instant::now(), windows_open)
+            {
+                loop_signal.stop();
+                return TimeoutAction::Drop;
+            }
+            TimeoutAction::ToDuration(interval)
+        })?;
 
-    event_loop.handle().insert_source(winit_evt_loop, move |event, _, data| {
-        match event {
+    event_loop
+        .handle()
+        .insert_source(winit_evt_loop, move |event, _, data| match event {
             WinitEvent::Resized { size, .. } => {
                 output.change_current_state(
                     Some(Mode {
@@ -103,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             WinitEvent::Input(event) => {
-                data.state.process_input_event(event, &loop_signal);
+                data.state.process_input_event(event);
             }
             WinitEvent::Redraw => {
                 let size = backend.window_size();
@@ -147,12 +166,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 backend.window().request_redraw();
             }
             WinitEvent::CloseRequested => {
-                info!("Close requested, shutting down NIRM compositor");
-                loop_signal.stop();
+                data.state.request_shutdown();
             }
             _ => {}
-        }
-    })?;
+        })?;
 
     event_loop.run(None, &mut data, |data| {
         data.state.space.refresh();

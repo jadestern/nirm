@@ -61,15 +61,16 @@ impl CompositorHandler for NirmState {
             .find(|w| w.toplevel().unwrap().wl_surface() == surface)
             .cloned()
         {
-            let initial_configure_sent = smithay::wayland::compositor::with_states(surface, |states| {
-                states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .initial_configure_sent
-            });
+            let initial_configure_sent =
+                smithay::wayland::compositor::with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .initial_configure_sent
+                });
             if !initial_configure_sent {
                 window.toplevel().unwrap().send_configure();
             }
@@ -131,6 +132,10 @@ impl XdgShellHandler for NirmState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // A launch can still be in flight when the host requests shutdown.
+        if self.lifecycle.closing() && self.space.elements().len() == 0 {
+            surface.send_close();
+        }
         let window = Window::new_wayland_window(surface);
         self.space.map_element(window.clone(), (0, 0), true);
 
