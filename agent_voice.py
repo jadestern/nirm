@@ -1,106 +1,51 @@
 """One local, window command in the active nested NIRM session."""
+
 import fcntl
 import os
 from pathlib import Path
-import re
+import json
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import select
 import sqlite3
 import subprocess
 import sys
 import time
-import unicodedata
 
 from agent_stats import Turn
-from nested import Cancelled, focused, request
+from agent_control import check_session, perform, target_window, GHOSTTY, show as notify, validate
+from voice_actions import describe, metric, parse
+from nested import Cancelled, focused
 
 
 OUTSIDE = 10
-GHOSTTY = "com.mitchellh.ghostty"
-
-
-def notify(message):
-    try:
-        subprocess.run(["notify-send", "-a", "NIRM", "-t", "2200", "NIRM", message],
-                       timeout=.5, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
 
 
 def stop_dictation():
     bus = "org.freedesktop.DBus"
     owner = subprocess.check_output(
-        ["busctl", "--user", "call", bus, "/org/freedesktop/DBus", bus,
-         "NameHasOwner", "s", "dev.nirm.Voice"], text=True, timeout=1)
+        [
+            "busctl",
+            "--user",
+            "call",
+            bus,
+            "/org/freedesktop/DBus",
+            bus,
+            "NameHasOwner",
+            "s",
+            "dev.nirm.Voice",
+        ],
+        text=True,
+        timeout=1,
+    )
     if owner.strip() != "b false":
-        subprocess.run(["busctl", "--user", "call", "dev.nirm.Voice", "/Voice",
-                        "dev.nirm.Voice", "Stop"], check=True, timeout=1)
+        subprocess.run(
+            ["busctl", "--user", "call", "dev.nirm.Voice", "/Voice", "dev.nirm.Voice", "Stop"],
+            check=True,
+            timeout=1,
+        )
 
 
-SIDES = {"left": "왼쪽", "right": "오른쪽"}
-COMMANDS = {f"{action}-{side}" for action in ("focus", "click") for side in SIDES}
-TERMINAL = r"(?:ghostty|고스티|고스트티|고스티티|터미널)"
-
-
-def intent(text):
-    words = "".join(unicodedata.normalize("NFKC", text).casefold().split()).rstrip(".!?。")
-    for side, prefix in SIDES.items():
-        if not words.startswith(prefix):
-            continue
-        rest = words[len(prefix):]
-        if re.fullmatch(rf"(?:{TERMINAL}로|창으로|으로)(?:옮겨|이동해)(?:줘|주세요)?|(?:창)?으로이동", rest):
-            return f"focus-{side}"
-        if re.fullmatch(rf"(?:{TERMINAL}|창)(?:을|를)?(?:한번)?클릭(?:해(?:줘|주세요)?)?", rest):
-            return f"click-{side}"
-    return "unknown"
-
-
-def layout(status):
-    return sorted((w["x"], w["y"], w["width"], w["height"], w["id"], w["app_id"])
-                  for w in status["windows"])
-
-
-def target_window(status, side):
-    rows = sorted(status["windows"], key=lambda w: w["x"])
-    if (len(rows) != 2 or rows[0]["x"] == rows[1]["x"]
-            or any(w["app_id"] != GHOSTTY or min(w["width"], w["height"]) <= 0 for w in rows)
-            or sum(w["focused"] for w in rows) != 1):
-        raise Cancelled("Ghostty 두 창을 --split으로 열어 주세요")
-    return rows[0 if side == "left" else 1]
-
-
-def check_session(session):
-    active = focused()
-    path, before = session
-    if (not active or path != active[0] or before["guard"] != active[1]["guard"]
-            or layout(before) != layout(active[1])):
-        raise Cancelled("창이나 포커스가 바뀌어 취소했습니다")
-
-
-def execute(session, command):
-    action, _, side = command.partition("-")
-    if command not in COMMANDS:
-        raise Cancelled("명령을 인식하지 못했습니다. “왼쪽으로 이동”이라고 말해 보세요", "unknown")
-    check_session(session)
-    path, before = session
-    target = target_window(before, side)
-    if action == "focus" and target["focused"]:
-        return f"이미 {SIDES[side]} Ghostty가 선택돼 있습니다"
-    reply = request(path, action, id=target["id"], guard=before["guard"])
-    if action == "click":
-        center = (target["x"] + target["width"] // 2, target["y"] + target["height"] // 2)
-        if reply != dict(id=target["id"], x=center[0], y=center[1]):
-            raise Cancelled("클릭 지점을 확인할 수 없습니다", "unverified")
-    after = focused()
-    if (not after or after[0] != path
-            or after[1]["guard"]["session"] != before["guard"]["session"]
-            or layout(before) != layout(after[1]) or not target_window(after[1], side)["focused"]):
-        raise Cancelled("포커스 이동 결과를 확인할 수 없습니다", "unverified")
-    if action == "click":
-        return f"{SIDES[side]} Ghostty 가운데를 클릭했습니다"
-    return f"{SIDES[side]} Ghostty로 포커스를 옮겼습니다"
-
-
-def capture(session, turn):
+def capture(session, turn, preview):
     import numpy as np
     from voice_stream import Segmenter, start_microphone
 
@@ -109,67 +54,105 @@ def capture(session, turn):
     with start_microphone(bufsize=0) as mic:
         try:
             turn.mark("listen")
-            notify("듣는 중 · 한 문장만 말해 주세요")
+            notify(session, "listen", "무엇을 할까요?")
             deadline = time.monotonic() + 10
             next_check = 0
             buf = bytearray()
             while time.monotonic() < deadline:
                 if time.monotonic() >= next_check:
                     check_session(session)
-                    next_check = time.monotonic() + .12
-                if not select.select([mic.stdout], [], [], .1)[0]:
+                    preview(None)
+                    next_check = time.monotonic() + 0.12
+                if not select.select([mic.stdout], [], [], 0.1)[0]:
                     continue
                 chunk = mic.stdout.read(1024 - len(buf))
                 if not chunk:
                     raise Cancelled("마이크 입력을 확인해 주세요", "error")
                 buf.extend(chunk)
                 if len(buf) == 1024:
-                    result = vad.feed(np.frombuffer(buf, "<i2").astype("float32") / 32768)
+                    frame = np.frombuffer(buf, "<i2").astype("float32") / 32768
+                    result = vad.feed(frame)
                     buf.clear()
                     if result and result[0] == "final":
                         return result[1]
+                    if vad.active and (len(vad.frames) % 32 == 0 or (result and result[0] == "preview")):
+                        preview(np.concatenate(vad.frames))
             raise Cancelled("시간 안에 한 문장을 듣지 못했습니다", "timeout")
         finally:
             mic.terminate()
 
 
 def decode():
-    os.environ.update(HF_HUB_OFFLINE="1", OMP_NUM_THREADS="4", TRANSFORMERS_VERBOSITY="error",
-                      HF_HUB_DISABLE_PROGRESS_BARS="1")
-    # The worker receives only one in-memory utterance and returns a decision.
+    os.environ.update(
+        HF_HUB_OFFLINE="1",
+        OMP_NUM_THREADS="4",
+        TRANSFORMERS_VERBOSITY="error",
+        HF_HUB_DISABLE_PROGRESS_BARS="1",
+    )
+    # The worker accepts in-memory audio and returns text over a private pipe.
     # It has no tray, clipboard, correction database or IPC responsibilities.
     import numpy as np
     from voice_bench import load
 
     infer = load("cohere")
-    samples = sys.stdin.buffer.read(16000 * 10 * 4)
-    if not samples:
-        return 1
-    audio = np.frombuffer(samples, dtype=np.float32).copy()
-    print(intent(infer(audio)))
+    print("ready", flush=True)
+    while header := sys.stdin.buffer.read(4):
+        length = int.from_bytes(header, "little")
+        if not 0 < length <= 16000 * 11 * 4:
+            return 1
+        samples = sys.stdin.buffer.read(length)
+        if len(samples) != length:
+            return 1
+        audio = np.frombuffer(samples, dtype=np.float32).copy()
+        print(json.dumps(infer(audio)), flush=True)
     return 0
 
 
 def recognize(session, turn):
-    # Load weights while the user speaks. Kill the isolated worker on cancellation.
-    with subprocess.Popen([sys.executable, __file__, "--decode"],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+    # One bounded in-flight preview; never block the recorder on GPU startup.
+    with (
+        subprocess.Popen(
+            [sys.executable, __file__, "--decode"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as worker,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+
+        def infer(audio):
+            data = audio.tobytes()
+            worker.stdin.write(len(data).to_bytes(4, "little") + data)
+            worker.stdin.flush()
+            return json.loads(worker.stdout.readline())
+
+        ready = pool.submit(worker.stdout.readline)
+        partial = None
+
+        def preview(audio):
+            nonlocal partial
+            if not ready.done():
+                return
+            if partial:
+                if not partial.done():
+                    return
+                notify(session, "listen", "듣는 중 · 임시 인식", partial.result())
+                partial = None
+            if audio is not None:
+                partial = pool.submit(infer, audio)
+
         try:
-            audio = capture(session, turn).tobytes()
+            audio = capture(session, turn, preview)
             turn.mark("recognize")
-            notify("마이크 꺼짐 · 로컬에서 명령 확인 중")
+            notify(session, "decode", "음성 명령 확인 중")
+            result = pool.submit(infer, audio)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 check_session(session)
+                if partial and partial.done():
+                    notify(session, "decode", "최종 문장 확인 중", partial.result())
+                    partial = None
                 try:
-                    result, _ = worker.communicate(audio, timeout=.2)
-                except subprocess.TimeoutExpired:
-                    # communicate resumes the pending write on subsequent calls.
-                    audio = None
+                    return result.result(timeout=0.15).strip()
+                except TimeoutError:
                     continue
-                if worker.returncode:
-                    raise Cancelled("로컬 음성 인식 실패", "error")
-                return result.decode("ascii").strip()
             raise Cancelled("음성 처리 시간이 초과됐습니다", "timeout")
         finally:
             if worker.poll() is None:
@@ -178,6 +161,8 @@ def recognize(session, turn):
 
 def main():
     turn = Turn()
+    session = None
+    speech = ""
     try:
         session = focused()
         if session is None:
@@ -189,24 +174,34 @@ def main():
             except BlockingIOError:
                 raise Cancelled("이미 음성 명령을 처리하고 있습니다", "busy") from None
             stop_dictation()
-            target_window(session[1], "left")
-            command = recognize(session, turn)
-            if command in COMMANDS:
-                turn.command = command
-                turn.mark("action")
-            message = execute(session, command)
-            target = target_window(session[1], command.split("-")[1])
-            outcome = "noop" if command.startswith("focus-") and target["focused"] else "success"
+            speech = recognize(session, turn)
+            action = parse(speech)
+            if not action:
+                raise Cancelled("명령을 이해하지 못했습니다", "unknown")
+            validate(action)
+            turn.command = metric(action)
+            if action["do"] == "key" and action["keys"] in {"ctrl+c", "ctrl+v"}:
+                window = target_window(session[1], action.get("target", "current"), action.get("app"))
+                if window["app_id"] == GHOSTTY:
+                    action["keys"] = action["keys"].replace("ctrl+", "ctrl+shift+")
+            detail = describe(session[1], action)
+            notify(session, "run", detail, speech)
+            turn.mark("action")
+            _, reply = perform(session, action)
+            outcome = reply.get("outcome", "success")
+            message = "이미 선택된 창입니다" if outcome == "noop" else detail
     except Cancelled as exc:
         message, outcome = str(exc), exc.outcome
     except Exception as exc:
         print(f"NIRM command failed ({type(exc).__name__})", file=sys.stderr)
         message, outcome = "로컬 음성 명령을 처리할 수 없습니다", "error"
+    stage = "done" if outcome in {"success", "noop"} else "stop"
     try:
         duration = turn.finish(outcome)
-        notify(f"{message} · {duration:.2f}초")
+        if outcome != "busy":
+            notify(session, stage, f"{message} · {duration:.2f}초", speech)
     except (OSError, sqlite3.Error):
-        notify(f"{message} · 통계 저장 실패")
+        notify(session, stage, f"{message} · 통계 저장 실패", speech)
     return 0 if outcome in {"success", "noop"} else 1
 
 

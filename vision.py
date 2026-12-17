@@ -1,4 +1,5 @@
 """On-demand local observation of one nested client. No disk capture."""
+
 import json
 import re
 import socket
@@ -25,15 +26,15 @@ def frame(session, window):
             w, h = map(int, header.split())
             if w * h > 16777216 or (w, h) != (window["width"], window["height"]):
                 raise Cancelled("화면 크기가 변경되었습니다")
-            pixels = f.read(w*h*4)
-    if len(pixels) != w*h*4:
+            pixels = f.read(w * h * 4)
+    if len(pixels) != w * h * 4:
         raise Cancelled("화면이 완전히 도착하지 않았습니다")
-    stride = 4*w
-    rgb = bytearray(w*h*3)
+    stride = 4 * w
+    rgb = bytearray(w * h * 3)
     for y in range(h):
-        row = pixels[(h-y-1)*stride:(h-y)*stride]
+        row = pixels[(h - y - 1) * stride : (h - y) * stride]
         for channel in range(3):
-            rgb[y*3*w+channel:(y+1)*3*w:3] = row[channel::4]
+            rgb[y * 3 * w + channel : (y + 1) * 3 * w : 3] = row[channel::4]
     return f"P6\n{w} {h}\n255\n".encode() + rgb
 
 
@@ -41,7 +42,11 @@ def words(image):
     try:
         result = subprocess.run(
             ["tesseract", "stdin", "stdout", "-l", "eng+kor", "--psm", "11", "tsv"],
-            input=image, capture_output=True, timeout=4, check=True)
+            input=image,
+            capture_output=True,
+            timeout=4,
+            check=True,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise Cancelled("화면 글자 인식 실패", "error") from exc
     for row in result.stdout.decode().splitlines()[1:]:
@@ -53,6 +58,7 @@ def words(image):
 def locate(image, label):
     def normalized(s):
         return "".join(unicodedata.normalize("NFKC", s).casefold().split())
+
     needle = normalized(label)
     if not needle:
         raise Cancelled("화면에서 찾을 글자가 없습니다")
@@ -61,14 +67,14 @@ def locate(image, label):
     for i, (line, _, box, _) in enumerate(items):
         text = ""
         x, y, w, h = box
-        for group, part, (u, v, a, b), score in items[i:i+20]:
+        for group, part, (u, v, a, b), score in items[i : i + 20]:
             if group != line or score < 45:
                 break
             text += normalized(part)
             if not needle.startswith(text):
                 break
             if text == needle:
-                hits.append([(x+u+a)//2, (min(y,v)+max(y+h,v+b))//2])
+                hits.append([(x + u + a) // 2, (min(y, v) + max(y + h, v + b)) // 2])
                 break
     if len(hits) != 1:
         raise Cancelled("일치하는 글자를 한 곳에서만 찾아야 합니다")
