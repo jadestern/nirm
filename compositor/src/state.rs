@@ -52,6 +52,7 @@ impl NirmState {
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&display_handle, "nirm-seat0");
         seat.add_keyboard(Default::default(), 200, 25)
             .expect("Failed to add keyboard to seat");
+        seat.add_pointer();
 
         let socket_name = Self::init_wayland_listener(display, event_loop);
 
@@ -102,6 +103,20 @@ impl NirmState {
             .expect("Failed to init wayland display source");
 
         socket_name
+    }
+
+    pub fn surface_under(
+        &self,
+        pos: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> Option<(
+        smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )> {
+        self.space.element_under(pos).and_then(|(window, location)| {
+            window
+                .surface_under(pos - location.to_f64(), smithay::desktop::WindowSurfaceType::ALL)
+                .map(|(s, p)| (s, (p + location).to_f64()))
+        })
     }
 }
 
