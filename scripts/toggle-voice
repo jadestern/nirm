@@ -1,8 +1,15 @@
 #!/usr/bin/bash
 set -eu
+root=$(realpath "$(dirname "$0")/..")
+# Only a confirmed outside focus can reach the dictation toggle.
+if env -u PYTHONPATH "$root/.venv/bin/python" "$root/agent_voice.py"; then
+    exit 0
+else
+    result=$?
+    if [[ $result != 10 ]]; then exit "$result"; fi
+fi
 if busctl --user call dev.nirm.Voice /Voice dev.nirm.Voice Toggle 2>/dev/null; then
     exit 0
 fi
-root=$(realpath "$(dirname "$0")/..")
 exec systemd-run --user --collect --unit=nirm-voice-tray --working-directory="$root" \
     /usr/bin/python "$root/voice.py" --listen
