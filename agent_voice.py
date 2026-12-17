@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import re
 import select
+import sqlite3
 import subprocess
 import sys
 import time
 import unicodedata
 
+from agent_stats import Turn
 from nested import Cancelled, focused, request
 
 
@@ -74,7 +76,7 @@ def check_session(session):
 def execute(session, command):
     action, _, side = command.partition("-")
     if action != "focus" or side not in SIDES:
-        raise Cancelled("명령을 인식하지 못했습니다. “왼쪽으로 이동”이라고 말해 보세요")
+        raise Cancelled("명령을 인식하지 못했습니다. “왼쪽으로 이동”이라고 말해 보세요", "unknown")
     check_session(session)
     path, before = session
     target = target_window(before, side)
@@ -85,11 +87,11 @@ def execute(session, command):
     if (not after or after[0] != path
             or after[1]["guard"]["session"] != before["guard"]["session"]
             or layout(before) != layout(after[1]) or not target_window(after[1], side)["focused"]):
-        raise Cancelled("포커스 이동 결과를 확인할 수 없습니다")
+        raise Cancelled("포커스 이동 결과를 확인할 수 없습니다", "unverified")
     return f"{SIDES[side]} Ghostty로 포커스를 옮겼습니다"
 
 
-def capture(session):
+def capture(session, turn):
     import numpy as np
     from voice_stream import Segmenter, start_microphone
 
@@ -97,6 +99,7 @@ def capture(session):
     check_session(session)
     with start_microphone(bufsize=0) as mic:
         try:
+            turn.mark("listen")
             notify("듣는 중 · 한 문장만 말해 주세요")
             deadline = time.monotonic() + 10
             next_check = 0
@@ -109,14 +112,14 @@ def capture(session):
                     continue
                 chunk = mic.stdout.read(1024 - len(buf))
                 if not chunk:
-                    raise Cancelled("마이크 입력을 확인해 주세요")
+                    raise Cancelled("마이크 입력을 확인해 주세요", "error")
                 buf.extend(chunk)
                 if len(buf) == 1024:
                     result = vad.feed(np.frombuffer(buf, "<i2").astype("float32") / 32768)
                     buf.clear()
                     if result and result[0] == "final":
                         return result[1]
-            raise Cancelled("시간 안에 한 문장을 듣지 못했습니다")
+            raise Cancelled("시간 안에 한 문장을 듣지 못했습니다", "timeout")
         finally:
             mic.terminate()
 
@@ -138,12 +141,13 @@ def decode():
     return 0
 
 
-def recognize(session):
+def recognize(session, turn):
     # Load weights while the user speaks. Kill the isolated worker on cancellation.
     with subprocess.Popen([sys.executable, __file__, "--decode"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
         try:
-            audio = capture(session).tobytes()
+            audio = capture(session, turn).tobytes()
+            turn.mark("recognize")
             notify("마이크 꺼짐 · 로컬에서 명령 확인 중")
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
@@ -155,15 +159,16 @@ def recognize(session):
                     audio = None
                     continue
                 if worker.returncode:
-                    raise Cancelled("로컬 음성 인식 실패")
+                    raise Cancelled("로컬 음성 인식 실패", "error")
                 return result.decode("ascii").strip()
-            raise Cancelled("음성 처리 시간이 초과됐습니다")
+            raise Cancelled("음성 처리 시간이 초과됐습니다", "timeout")
         finally:
             if worker.poll() is None:
                 worker.kill()
 
 
 def main():
+    turn = Turn()
     try:
         session = focused()
         if session is None:
@@ -173,19 +178,27 @@ def main():
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise Cancelled("이미 음성 명령을 처리하고 있습니다") from None
+                raise Cancelled("이미 음성 명령을 처리하고 있습니다", "busy") from None
             stop_dictation()
             target_window(session[1], "left")
-            command = recognize(session)
-            notify(execute(session, command))
-        return 0
+            command = recognize(session, turn)
+            if command in {"focus-left", "focus-right"}:
+                turn.command = command
+                turn.mark("action")
+            message = execute(session, command)
+            target = target_window(session[1], command.split("-")[1])
+            outcome = "noop" if target["focused"] else "success"
     except Cancelled as exc:
-        notify(str(exc))
+        message, outcome = str(exc), exc.outcome
     except Exception as exc:
-        # Keep audio and recognition text out of logs and notifications.
         print(f"NIRM command failed ({type(exc).__name__})", file=sys.stderr)
-        notify("로컬 음성 명령을 처리할 수 없습니다")
-    return 1
+        message, outcome = "로컬 음성 명령을 처리할 수 없습니다", "error"
+    try:
+        duration = turn.finish(outcome)
+        notify(f"{message} · {duration:.2f}초")
+    except (OSError, sqlite3.Error):
+        notify(f"{message} · 통계 저장 실패")
+    return 0 if outcome in {"success", "noop"} else 1
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@ import socket
 
 
 class Cancelled(Exception):
-    pass
+    def __init__(self, message="", outcome="cancelled"):
+        super().__init__(message)
+        self.outcome = outcome
 
 
 def request(path, op, **fields):

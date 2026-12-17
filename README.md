@@ -37,7 +37,14 @@ cargo run --release -- --split # Ghostty 두 창
 
 `agent_voice.py`는 정확히 두 Ghostty가 있는 중첩 창에서만 동작한다. 한 번 누를 때마다 별도 인식 프로세스를 시작한다. 첫 문장의 확정 결과만 정해진 표현과 비교한다. 음성이나 전사를 파일·통계·클립보드에 남기지 않고 셸 명령이나 키 입력을 보내지 않는다. 포커스가 불명확할 때는 두 경로 모두 중지한다. 바깥 트레이의 마이크 버튼은 받아쓰기 전용이다.
 
-저장소 루트에서 `/usr/bin/python -m unittest test_agent_voice test_nested test_voice`로 명령, 취소, 포커스 분기와 기존 붙여넣기를 검사한다.
+저장소 루트에서 `/usr/bin/python -m unittest test_agent_voice test_agent_stats test_nested test_voice`로 명령, 취소, 포커스 분기와 기존 붙여넣기를 검사한다.
+
+### 한 턴 소요 시간
+
+결과 알림에는 단축키 스크립트가 시작된 시점부터 결과 확인 또는 중단까지 걸린 초가 표시된다. 저장소 루트에서 `python agent_stats.py`로 누적 결과별 건수, 실제 조작에 성공한 요청의 P50·P95, 최근 10건을 조회한다. 통계 저장과 마지막 알림 시간은 제외한다.
+
+- 준비 → 듣기(시작 대기와 끝 무음 포함) → 인식 대기(마이크 종료 후 남은 처리 시간) → 조작과 결과 재조회 순서로 나눠 측정한다. 모델 로딩과 녹음이 겹치는 시간은 한 번만 센다.
+- `$XDG_STATE_HOME/nirm/commands.sqlite3`(기본 `~/.local/state/nirm/commands.sqlite3`)에 시각, 고정 명령 종류, 결과 분류와 소요 시간만 누적한다. 바깥 받아쓰기 통계와 별도로 보관한다.
 
 ### 창 상태 조회와 포커스 제어
 

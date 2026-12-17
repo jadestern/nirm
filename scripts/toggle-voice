@@ -1,8 +1,9 @@
 #!/usr/bin/bash
 set -eu
+started=$EPOCHREALTIME
 root=$(realpath "$(dirname "$0")/..")
 # Only a confirmed outside focus can reach the dictation toggle.
-if env -u PYTHONPATH "$root/.venv/bin/python" "$root/agent_voice.py"; then
+if env -u PYTHONPATH NIRM_TOGGLE_START="$started" "$root/.venv/bin/python" "$root/agent_voice.py"; then
     exit 0
 else
     result=$?

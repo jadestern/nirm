@@ -79,7 +79,7 @@ class Commands(unittest.TestCase):
     @patch("agent_voice.stop_dictation")
     @patch("agent_voice.focused")
     def test_only_confirmed_outside_focus_returns_to_tray(self, focused, stop, recognize, notify):
-        with tempfile.TemporaryDirectory() as runtime, patch.dict(os.environ, XDG_RUNTIME_DIR=runtime):
+        with tempfile.TemporaryDirectory() as runtime, patch.dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_STATE_HOME=runtime):
             focused.return_value = None
             self.assertEqual(agent.main(), agent.OUTSIDE)
             stop.assert_not_called()
