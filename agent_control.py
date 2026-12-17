@@ -138,6 +138,10 @@ def perform(session, action):
     guard = before["guard"]
     window = None
     if op == "launch":
+        if action["app"] == "history":
+            for existing in before["windows"]:
+                if existing["app_id"] == "dev.nirm.History":
+                    return perform(session, dict(do="focus", target=existing["id"]))
         if action["app"] not in before["apps"]:
             raise Cancelled("등록된 실행 앱을 찾지 못했습니다")
         reply = request(path, "launch", guard=guard, app=action["app"])

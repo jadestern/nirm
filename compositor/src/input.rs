@@ -148,6 +148,7 @@ impl NirmState {
                 let time = Event::time_msec(&event);
                 let keyboard = self.seat.get_keyboard().unwrap();
 
+                let mut history = false;
                 keyboard.input::<(), _>(
                     self,
                     event.key_code(),
@@ -157,6 +158,11 @@ impl NirmState {
                     |state, modifiers, handle| {
                         // Super+Q or Ctrl+Shift+Escape exits the nested compositor
                         let sym = handle.modified_sym();
+                        if modifiers.ctrl && modifiers.shift && matches!(sym, Keysym::h | Keysym::H)
+                        {
+                            history = event.state() == smithay::backend::input::KeyState::Pressed;
+                            return FilterResult::Intercept(());
+                        }
                         if event.state() == smithay::backend::input::KeyState::Pressed
                             && ((modifiers.logo && sym == Keysym::q)
                                 || (modifiers.ctrl && modifiers.shift && sym == Keysym::Escape))
@@ -167,6 +173,9 @@ impl NirmState {
                         FilterResult::Forward
                     },
                 );
+                if history {
+                    self.open_history();
+                }
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let output = self.space.outputs().next().unwrap();

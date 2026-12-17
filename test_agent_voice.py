@@ -47,6 +47,18 @@ class Commands(unittest.TestCase):
         ):
             self.assertEqual(intent(text), "unknown", text)
 
+    @patch("agent_control.request")
+    @patch("agent_control.focused")
+    def test_open_history_reuses_existing_window(self, focused, request):
+        action = parse("음성 기록 열어 줘.")
+        self.assertEqual(action, dict(do="launch", app="history"))
+        self.assertEqual(parse("기록 열어"), action)
+        session = split()
+        session[1]["windows"][0]["app_id"] = "dev.nirm.History"
+        focused.return_value = session
+        self.assertEqual(perform(session, action)[1]["outcome"], "noop")
+        request.assert_not_called()
+
     def test_click_needs_explicit_window_and_one_action(self):
         for text in (
             "오른쪽 Ghostty 클릭",

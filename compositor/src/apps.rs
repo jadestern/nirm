@@ -22,6 +22,13 @@ pub fn catalog() -> Result<Catalog, Box<dyn std::error::Error>> {
         apps.entry(name.into())
             .or_insert_with(|| argv.into_iter().map(String::from).collect());
     }
+    apps.insert(
+        "history".into(),
+        vec![
+            "/usr/bin/python".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../agent_history.py").into(),
+        ],
+    );
     if apps
         .iter()
         .any(|(key, args)| key.is_empty() || args.first().is_none_or(String::is_empty))
@@ -32,6 +39,28 @@ pub fn catalog() -> Result<Catalog, Box<dyn std::error::Error>> {
 }
 
 impl NirmState {
+    pub fn open_history(&mut self) {
+        self.hud = None;
+        let history = self.ordered_windows().into_iter().find(|w| {
+            w.toplevel().is_some_and(|top| {
+                use smithay::wayland::{
+                    compositor::with_states, shell::xdg::XdgToplevelSurfaceData,
+                };
+                with_states(top.wl_surface(), |s| {
+                    s.data_map.get::<XdgToplevelSurfaceData>().is_some_and(|a| {
+                        a.lock()
+                            .is_ok_and(|a| a.app_id.as_deref() == Some("dev.nirm.History"))
+                    })
+                })
+            })
+        });
+        if let Some(window) = history {
+            self.focus_window(Some(&window), smithay::utils::SERIAL_COUNTER.next_serial());
+        } else if self.launch("history").is_err() {
+            self.hud =
+                crate::hud::Hud::new(crate::hud::Stage::Stop, "기록 창을 열 수 없습니다", "", 480);
+        }
+    }
     pub fn launch(&mut self, app: &str) -> Result<u32, &'static str> {
         let args = self.apps.get(app).ok_or("Unknown app")?;
         let executable = if args[0] == "firefox"

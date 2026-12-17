@@ -13,6 +13,8 @@ APPS = {
     "고스티": "ghostty",
     "고스트티": "ghostty",
     "편집기": "editor",
+    "기록": "history",
+    "음성기록": "history",
 }
 KEYS = {
     "엔터": "enter",
@@ -151,6 +153,8 @@ def parse(text):
 
 def describe(status, spec):
     if spec["do"] == "launch":
+        if spec["app"] == "history":
+            return "음성 기록 열기"
         return f"{spec['app']} 실행"
     w = target_window(status, spec.get("target", "current"), spec.get("app"))
     name = (w["app_id"] or "창").split(".")[-1]
