@@ -7,6 +7,7 @@ use smithay::backend::{
         ExportMem,
     },
 };
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Rectangle, SERIAL_COUNTER};
 use std::env;
@@ -55,7 +56,21 @@ fn windows(state: &NirmState) -> Value {
             continue;
         };
         let size = window.geometry().size;
+        let id = window_id(&window).0;
+        let index = state.arrangement.index(id);
+        let committed = top.current_state();
+        let ready = state
+            .space
+            .outputs()
+            .next()
+            .and_then(|o| state.space.output_geometry(o))
+            .is_some_and(|area| committed.size == Some(state.tile(area, id, index).size))
+            && committed.states.contains(State::Maximized)
+                == (state.arrangement.maximized == Some(id))
+            && committed.states.contains(State::Fullscreen)
+                == (state.arrangement.fullscreen == Some(id));
         rows.push(json!({
+            "ready":ready,
             "id": window_id(&window).0,
             "pid":surface.client().and_then(|c|c.get_credentials(&state.display_handle).ok()).map(|c|c.pid),
             "app_id": app_id,
@@ -225,6 +240,13 @@ fn handle(state: &mut NirmState, request: Request) -> Value {
             if state.lifecycle.closing() || !state.host_focused || guard != current {
                 return json!({"error": "Session or focus changed"});
             }
+            if state
+                .arrangement
+                .expanded()
+                .is_some_and(|other| other != id)
+            {
+                return json!({"error":"Hidden window"});
+            }
             let target = state
                 .ordered_windows()
                 .into_iter()
@@ -236,7 +258,7 @@ fn handle(state: &mut NirmState, request: Request) -> Value {
         }
         Request::Focus { id, guard } => {
             if state.lifecycle.closing()
-                || guard.is_some_and(|g| !state.host_focused || g != current)
+                || guard.is_some_and(|g| !state.host_focused || !state.seat_idle() || g != current)
             {
                 return json!({"error": "Session or focus changed"});
             }
@@ -459,6 +481,9 @@ mod tests {
             r#"{"op":"focus","id":1,"revision":2}"#,
             r#"{"op":"click","id":1}"#,
             r#"{"op":"click","id":1,"guard":{"session":7,"revision":2},"x":0}"#,
+            r#"{"op":"act","id":1,"action":{"kind":"key","keys":"enter"}}"#,
+            r#"{"op":"launch","app":"app","args":["arg"],"guard":{"session":1,"revision":2}}"#,
+            r#"{"op":"frame","id":1}"#,
             r#"{"op":"type","text":"abc"}"#,
         ] {
             assert!(serde_json::from_str::<Request>(text).is_err());

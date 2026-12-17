@@ -34,7 +34,15 @@ pub fn catalog() -> Result<Catalog, Box<dyn std::error::Error>> {
 impl NirmState {
     pub fn launch(&mut self, app: &str) -> Result<u32, &'static str> {
         let args = self.apps.get(app).ok_or("Unknown app")?;
-        let mut cmd = Command::new(&args[0]);
+        let executable = if args[0] == "firefox"
+            && !std::path::Path::new("/usr/bin/firefox").exists()
+            && std::path::Path::new("/usr/bin/firefox-developer-edition").exists()
+        {
+            "/usr/bin/firefox-developer-edition"
+        } else {
+            &args[0]
+        };
+        let mut cmd = Command::new(executable);
         cmd.args(&args[1..]);
         let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("No runtime directory")?);
         if app == "firefox" && args[0] == "firefox" {

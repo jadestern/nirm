@@ -55,6 +55,23 @@ impl NirmState {
         top.send_configure();
     }
 
+    pub fn tile(
+        &self,
+        area: Rectangle<i32, Logical>,
+        id: u64,
+        index: usize,
+    ) -> Rectangle<i32, Logical> {
+        let expanded = self.arrangement.expanded();
+        let mut tile = column(area, self.arrangement.edges(index));
+        if expanded == Some(id) {
+            tile = area;
+        } else if expanded.is_some() {
+            // Keep covered clients mapped, but outside both rendering and hit testing.
+            tile.loc.x += area.size.w;
+        }
+        tile
+    }
+
     pub fn relayout(&mut self) {
         self.revision += 1;
         let Some(area) = self
@@ -69,13 +86,7 @@ impl NirmState {
         for (index, window) in windows.iter().enumerate() {
             let id = window_id(window).0;
             let expanded = self.arrangement.expanded();
-            let mut tile = column(area, self.arrangement.edges(index));
-            if expanded == Some(id) {
-                tile = area;
-            } else if expanded.is_some() {
-                // Keep covered clients mapped, but outside both rendering and hit testing.
-                tile.loc.x += area.size.w;
-            }
+            let tile = self.tile(area, id, index);
             self.space.map_element(window.clone(), tile.loc, false);
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|state| {

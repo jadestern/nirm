@@ -52,6 +52,11 @@ impl CompositorHandler for NirmState {
         }
 
         self.popups.commit(surface);
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
+            if !popup.is_initial_configure_sent() {
+                let _ = popup.send_configure();
+            }
+        }
 
         // Send initial configure if needed
         if let Some(window) = self
@@ -176,7 +181,11 @@ impl XdgShellHandler for NirmState {
         self.client_layout(surface, crate::arrangement::Change::Unmaximize);
     }
 
-    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 

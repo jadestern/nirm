@@ -60,7 +60,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (mut backend, winit_evt_loop) = winit::init::<GlesRenderer>()?;
 
-    backend.window().set_title("NIRM");
+    backend.window().set_title(&format!(
+        "NIRM · {}",
+        data.state.socket_name.to_string_lossy()
+    ));
 
     let mode = Mode {
         size: backend.window_size(),
@@ -177,6 +180,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .as_ref()
                         .and_then(|hud| hud.element(renderer, size.w, size.h));
                     let capture = data.ipc.capturing();
+                    // Mapping GL pixels detaches the EGL surface. Always render
+                    // the display pass afterwards, even if there is no overlay.
                     for pass in 0..=usize::from(capture) {
                         let reading = capture && pass == 0;
                         let elements = if reading { &[][..] } else { overlay.as_slice() };
