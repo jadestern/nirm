@@ -1,5 +1,6 @@
 mod handlers;
 mod input;
+mod layout;
 mod lifecycle;
 mod state;
 
@@ -70,24 +71,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         socket_name.to_string_lossy()
     );
 
-    // Spawn ghostty (or user-provided command) inside the nested compositor
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (program, prog_args) = if args.is_empty() {
-        (
-            "ghostty".to_string(),
-            vec!["--gtk-single-instance=false".into()],
-        )
+    let mut args = std::env::args().skip(1).peekable();
+    let split = args.next_if(|s| s == "--split").is_some();
+    let mut command = if let Some(program) = args.next() {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        cmd
     } else {
-        (args[0].clone(), args[1..].to_vec())
+        let mut cmd = std::process::Command::new("ghostty");
+        cmd.arg("--gtk-single-instance=false");
+        cmd
     };
-
-    info!("Spawning client: {program} {:?}", prog_args);
-    let child = std::process::Command::new(&program)
-        .args(&prog_args)
+    command
         .env("WAYLAND_DISPLAY", &socket_name)
-        .env_remove("DISPLAY")
-        .spawn()?;
-    data.state.lifecycle.track(child);
+        .env_remove("DISPLAY");
+    for _ in 0..if split { 2 } else { 1 } {
+        info!("Spawning client: {:?}", command.get_program());
+        data.state.lifecycle.track(command.spawn()?);
+    }
 
     let start_time = std::time::Instant::now();
     let loop_signal = event_loop.get_signal();
@@ -120,6 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None,
                     None,
                 );
+                data.state.relayout();
             }
             WinitEvent::Input(event) => {
                 data.state.process_input_event(event);

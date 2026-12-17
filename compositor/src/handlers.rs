@@ -17,7 +17,6 @@ use smithay::wayland::selection::data_device::{
 use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-    XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::{
@@ -61,18 +60,9 @@ impl CompositorHandler for NirmState {
             .find(|w| w.toplevel().unwrap().wl_surface() == surface)
             .cloned()
         {
-            let initial_configure_sent =
-                smithay::wayland::compositor::with_states(surface, |states| {
-                    states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .initial_configure_sent
-                });
-            if !initial_configure_sent {
-                window.toplevel().unwrap().send_configure();
+            let top = window.toplevel().unwrap();
+            if !top.is_initial_configure_sent() {
+                top.send_configure();
             }
         }
     }
@@ -137,16 +127,32 @@ impl XdgShellHandler for NirmState {
             surface.send_close();
         }
         let window = Window::new_wayland_window(surface);
+        self.last_window_id += 1;
+        window
+            .user_data()
+            .insert_if_missing(|| crate::layout::WindowId(self.last_window_id));
         self.space.map_element(window.clone(), (0, 0), true);
+        self.relayout();
+        self.focus_window(Some(&window), smithay::utils::SERIAL_COUNTER.next_serial());
+    }
 
-        // Give keyboard focus immediately to newly mapped window (e.g. ghostty)
-        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(
-                self,
-                Some(window.toplevel().unwrap().wl_surface().clone()),
-                serial,
-            );
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let removed = self
+            .space
+            .elements()
+            .find(|w| w.toplevel() == Some(&surface))
+            .cloned();
+        if let Some(window) = removed {
+            self.space.unmap_elem(&window);
+            let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
+            let next = self
+                .space
+                .elements()
+                .find(|w| w.toplevel().map(|t| t.wl_surface()) == focus.as_ref())
+                .or_else(|| self.space.elements().next_back())
+                .cloned();
+            self.relayout();
+            self.focus_window(next.as_ref(), smithay::utils::SERIAL_COUNTER.next_serial());
         }
     }
 

@@ -21,7 +21,8 @@ Niri는 데일리 환경으로 유지하고, `nirm`은 중첩 실행 → 별도 
 
 ```sh
 cd compositor
-cargo run --release
+cargo run --release            # Ghostty 한 창
+cargo run --release -- --split # Ghostty 두 창
 ```
 
 - 시작 로그의 `WAYLAND_DISPLAY` 값은 중첩 세션이 자동으로 선택한 소켓이다.
@@ -29,7 +30,8 @@ cargo run --release
 - Ghostty에서 `exit`하면 nirm이 자식 프로세스를 정리하고 중첩 창은 유지한다.
 - 바깥 창을 닫거나 종료 단축키를 누르면 앱에 먼저 닫기를 요청한다. 5초 후에도 앱이 남아 있으면 세션을 유지한다. 확인 창을 처리한 뒤 필요하면 다시 종료한다.
 - 새 창에 키보드 포커스가 주어진다. Ghostty에서 `echo nirm123`을 입력해 확인한다. 중첩 창이 키 입력을 받는 동안 `Ctrl+Shift+Esc` 또는 `Super+Q`로 종료한다.
-- 창을 클릭하면 그 창이 맨 앞으로 오고 키보드 포커스가 이동한다. 포인터 이동과 스크롤도 앱에 전달한다.
+- `--split`은 시작 앱을 두 번 실행한다. 창은 생성 순서대로 가로로 나뉜다. 창을 클릭하면 위치를 유지하면서 키보드 포커스가 이동한다.
+- 왼쪽과 오른쪽 Ghostty에 각각 `echo left`, `echo right`를 입력한다. 한쪽에서 `exit`하면 남은 창이 전체 너비를 차지하고 바로 입력을 받는다.
 
 ### NIRM Desktop 방향
 

@@ -24,6 +24,7 @@ pub struct NirmState {
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
+    pub last_window_id: u64,
     pub space: Space<Window>,
     pub popups: PopupManager,
 
@@ -59,6 +60,7 @@ impl NirmState {
             lifecycle: Default::default(),
             socket_name,
             display_handle,
+            last_window_id: 0,
             space: Space::default(),
             popups: PopupManager::default(),
             compositor_state,
