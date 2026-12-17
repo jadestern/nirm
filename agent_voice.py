@@ -68,6 +68,8 @@ def capture(session, turn, preview):
                 chunk = mic.stdout.read(1024 - len(buf))
                 if not chunk:
                     raise Cancelled("마이크 입력을 확인해 주세요", "error")
+                # Preserve the source bytes before float conversion and VAD trimming.
+                turn.pcm.extend(chunk)
                 buf.extend(chunk)
                 if len(buf) == 1024:
                     frame = np.frombuffer(buf, "<i2").astype("float32") / 32768
@@ -133,7 +135,8 @@ def recognize(session, turn):
             if partial:
                 if not partial.done():
                     return
-                notify(session, "listen", "듣는 중 · 임시 인식", partial.result())
+                turn.preview = partial.result().strip()
+                notify(session, "listen", "", turn.preview)
                 partial = None
             if audio is not None:
                 partial = pool.submit(infer, audio)
@@ -141,13 +144,14 @@ def recognize(session, turn):
         try:
             audio = capture(session, turn, preview)
             turn.mark("recognize")
-            notify(session, "decode", "음성 명령 확인 중")
+            notify(session, "decode", "", turn.preview)
             result = pool.submit(infer, audio)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 check_session(session)
                 if partial and partial.done():
-                    notify(session, "decode", "최종 문장 확인 중", partial.result())
+                    turn.preview = partial.result().strip()
+                    notify(session, "decode", "", turn.preview)
                     partial = None
                 try:
                     return result.result(timeout=0.15).strip()
@@ -175,6 +179,7 @@ def main():
                 raise Cancelled("이미 음성 명령을 처리하고 있습니다", "busy") from None
             stop_dictation()
             speech = recognize(session, turn)
+            turn.transcript = speech
             action = parse(speech)
             if not action:
                 raise Cancelled("명령을 이해하지 못했습니다", "unknown")
@@ -199,7 +204,7 @@ def main():
     try:
         duration = turn.finish(outcome)
         if outcome != "busy":
-            notify(session, stage, f"{message} · {duration:.2f}초", speech)
+            notify(session, stage, f"{message} · {duration:.2f}초", speech or turn.preview)
     except (OSError, sqlite3.Error):
         notify(session, stage, f"{message} · 통계 저장 실패", speech)
     return 0 if outcome in {"success", "noop"} else 1
