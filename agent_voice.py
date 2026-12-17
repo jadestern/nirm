@@ -1,4 +1,4 @@
-"""One local, focus-only command in the active nested NIRM session."""
+"""One local, window command in the active nested NIRM session."""
 import fcntl
 import os
 from pathlib import Path
@@ -34,12 +34,19 @@ def stop_dictation():
                         "dev.nirm.Voice", "Stop"], check=True, timeout=1)
 
 
-def matches(text):
+SIDES = {"left": "왼쪽", "right": "오른쪽"}
+TERMINAL = r"(?:ghostty|고스티|고스트티|고스티티|터미널)"
+
+
+def intent(text):
     words = "".join(unicodedata.normalize("NFKC", text).casefold().split()).rstrip(".!?。")
-    return re.fullmatch(
-        r"왼쪽(?:(?:ghostty|고스티|고스트티|고스티티|터미널)로|창으로|으로)"
-        r"(?:옮겨|이동해)(?:줘|주세요)?|왼쪽(?:창)?으로이동", words
-    ) is not None
+    for side, prefix in SIDES.items():
+        if not words.startswith(prefix):
+            continue
+        rest = words[len(prefix):]
+        if re.fullmatch(rf"(?:{TERMINAL}로|창으로|으로)(?:옮겨|이동해)(?:줘|주세요)?|(?:창)?으로이동", rest):
+            return f"focus-{side}"
+    return "unknown"
 
 
 def layout(status):
@@ -47,13 +54,13 @@ def layout(status):
                   for w in status["windows"])
 
 
-def left_window(status):
+def target_window(status, side):
     rows = sorted(status["windows"], key=lambda w: w["x"])
     if (len(rows) != 2 or rows[0]["x"] == rows[1]["x"]
             or any(w["app_id"] != GHOSTTY or min(w["width"], w["height"]) <= 0 for w in rows)
             or sum(w["focused"] for w in rows) != 1):
         raise Cancelled("Ghostty 두 창을 --split으로 열어 주세요")
-    return rows[0]
+    return rows[0 if side == "left" else 1]
 
 
 def check_session(session):
@@ -64,21 +71,22 @@ def check_session(session):
         raise Cancelled("창이나 포커스가 바뀌어 취소했습니다")
 
 
-def execute(session, matched):
-    if not matched:
+def execute(session, command):
+    action, _, side = command.partition("-")
+    if action != "focus" or side not in SIDES:
         raise Cancelled("명령을 인식하지 못했습니다. “왼쪽으로 이동”이라고 말해 보세요")
     check_session(session)
     path, before = session
-    target = left_window(before)
+    target = target_window(before, side)
     if target["focused"]:
-        return "이미 왼쪽 Ghostty가 선택돼 있습니다"
-    request(path, "focus", id=target["id"], guard=before["guard"])
+        return f"이미 {SIDES[side]} Ghostty가 선택돼 있습니다"
+    request(path, action, id=target["id"], guard=before["guard"])
     after = focused()
     if (not after or after[0] != path
             or after[1]["guard"]["session"] != before["guard"]["session"]
-            or layout(before) != layout(after[1]) or not left_window(after[1])["focused"]):
+            or layout(before) != layout(after[1]) or not target_window(after[1], side)["focused"]):
         raise Cancelled("포커스 이동 결과를 확인할 수 없습니다")
-    return "왼쪽 Ghostty로 포커스를 옮겼습니다"
+    return f"{SIDES[side]} Ghostty로 포커스를 옮겼습니다"
 
 
 def capture(session):
@@ -126,7 +134,7 @@ def decode():
     if not samples:
         return 1
     audio = np.frombuffer(samples, dtype=np.float32).copy()
-    print("left" if matches(infer(audio)) else "unknown")
+    print(intent(infer(audio)))
     return 0
 
 
@@ -146,9 +154,9 @@ def recognize(session):
                     # communicate resumes the pending write on subsequent calls.
                     audio = None
                     continue
-                if worker.returncode or result.strip() not in (b"left", b"unknown"):
+                if worker.returncode:
                     raise Cancelled("로컬 음성 인식 실패")
-                return result.strip() == b"left"
+                return result.decode("ascii").strip()
             raise Cancelled("음성 처리 시간이 초과됐습니다")
         finally:
             if worker.poll() is None:
@@ -167,9 +175,9 @@ def main():
             except BlockingIOError:
                 raise Cancelled("이미 음성 명령을 처리하고 있습니다") from None
             stop_dictation()
-            left_window(session[1])
-            matched = recognize(session)
-            notify(execute(session, matched))
+            target_window(session[1], "left")
+            command = recognize(session)
+            notify(execute(session, command))
         return 0
     except Cancelled as exc:
         notify(str(exc))
