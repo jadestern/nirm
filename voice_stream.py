@@ -121,6 +121,18 @@ def decode(jobs, infer, config=None):
             emit("error", text=str(exc))
 
 
+def start_microphone(*, bufsize=1024):
+    source = subprocess.check_output(["pactl", "get-default-source"], text=True, timeout=2).strip()
+    if not source or source.endswith(".monitor"):
+        raise RuntimeError("마이크 입력을 선택하세요")
+    # Keep the lock for exactly the lifetime of parec, including tray handoff.
+    lock = Path(os.environ["XDG_RUNTIME_DIR"]) / "nirm-microphone.lock"
+    return subprocess.Popen(["flock", "--no-fork", "--wait", "0.6", str(lock),
+                             "parec", "-d", source, "--raw", "--format=s16le",
+                             "--rate=16000", "--channels=1", "--latency-msec=32"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=bufsize)
+
+
 def main():
     os.environ["HF_HUB_OFFLINE"] = "1"
     vad = Segmenter()
@@ -150,17 +162,20 @@ def main():
                     mic = None
                 vad.reset()
                 if epoch:
-                    source = subprocess.check_output(["pactl", "get-default-source"], text=True).strip()
-                    if source.endswith(".monitor"):
-                        raise RuntimeError("마이크 입력을 선택하세요")
-                    mic = subprocess.Popen(["parec", "-d", source, "--raw", "--format=s16le",
-                                            "--rate=16000", "--channels=1", "--latency-msec=32"],
-                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=1024)
+                    try:
+                        mic = start_microphone()
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                        emit("error")
+                        continue
                     emit("listening", epoch=epoch)
                 continue
             raw = mic.stdout.read(1024)
             if len(raw) != 1024:
-                raise RuntimeError("마이크 연결이 끊겼습니다")
+                mic.terminate()
+                mic.wait()
+                mic = None
+                emit("error")
+                continue
             frame = np.frombuffer(raw, "<i2").astype("float32") / 32768
             result = vad.feed(frame)
             if result:

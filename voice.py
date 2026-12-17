@@ -9,12 +9,13 @@ import threading
 import time
 import unicodedata
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, QLockFile, QStandardPaths, QObject, Slot, ClassInfo, QSaveFile, QIODevice
+from PySide6.QtCore import QTimer, QProcess, QProcessEnvironment, Qt, QLockFile, QStandardPaths, QObject, Slot, ClassInfo, QSaveFile, QIODevice
 from PySide6.QtDBus import QDBusConnection
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QLabel, QMenu,
                                QSystemTrayIcon, QVBoxLayout, QInputDialog, QMessageBox)
 
+from nested import allow_dictation
 from telemetry import Metrics
 from shadow import Shadow
 
@@ -24,6 +25,10 @@ PHRASES = ROOT/"config/phrases.local.json"
 
 @ClassInfo(**{"D-Bus Interface": "dev.nirm.Voice"})
 class Controls(QObject):
+    @Slot()
+    def Stop(self):
+        self.parent().stop_dictation()
+
     @Slot()
     def Toggle(self):
         tray = self.parent()
@@ -127,6 +132,9 @@ class VoiceTray(QSystemTrayIcon):
         super().__init__()
         self.epoch = self.serial = 0
         self.closing = False
+        self.focus_check = QTimer(self)
+        self.focus_check.setInterval(200)
+        self.focus_check.timeout.connect(self.check_focus)
         self.loading = True
         self.start_listening = "--listen" in sys.argv
         self.last_id = None
@@ -220,8 +228,19 @@ class VoiceTray(QSystemTrayIcon):
         self.boost.setChecked(True)
         self.showMessage("NIRM", "개인 용어집에 저장했어요. 다음 듣기부터 적용됩니다.")
 
+    def stop_dictation(self):
+        self.start_listening = False
+        if self.epoch:
+            self.toggle()
+
+    def check_focus(self):
+        if self.epoch and not allow_dictation():
+            self.stop_dictation()
+
     def toggle(self):
         if not self.switch.isEnabled():
+            return
+        if not self.epoch and not allow_dictation():
             return
         self.serial = self.serial % 63 + 1
         self.epoch = 0 if self.epoch else self.serial*2 + int(self.fast.isChecked())
@@ -232,12 +251,14 @@ class VoiceTray(QSystemTrayIcon):
         self.worker.write(bytes([self.epoch]))
         self.fast.setEnabled(not self.epoch)
         if self.epoch:
+            self.focus_check.start()
             self.switch.setText("듣기 중지")
             self.status("연결 중", "#f9bd53")
         else:
             self.idle()
 
     def idle(self):
+        self.focus_check.stop()
         self.switch.setText("듣기 시작")
         self.switch.setEnabled(True)
         self.status("마이크 꺼짐 · 클릭해서 듣기", "#b8c3d2", True)
@@ -264,6 +285,9 @@ class VoiceTray(QSystemTrayIcon):
                 self.deliver(event)
 
     def deliver(self, event):
+        if not allow_dictation():
+            self.stop_dictation()
+            return
         text = single_line(event["text"]).rstrip(".").rstrip()
         if not text:
             self.log("empty")
@@ -285,6 +309,7 @@ class VoiceTray(QSystemTrayIcon):
             self.status("입력 실패 · 클릭해서 재시도", "#fa736b", True)
 
     def failed(self, *_):
+        self.focus_check.stop()
         if not self.closing and self.switch.text() != "인식 중단":
             self.log("error")
             self.epoch = 0
