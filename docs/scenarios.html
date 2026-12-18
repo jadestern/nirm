@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="ko">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src blob:; img-src blob:; base-uri 'none'; form-action 'none'"
+  />
+  <title>NIRM · 음성 시나리오 검토</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f4f6f5;
+      color: #182e2a;
+      font:
+        15px/1.6 system-ui,
+        sans-serif;
+      word-break: keep-all;
+    }
+    main {
+      max-width: 1120px;
+      margin: auto;
+      padding: 24px;
+    }
+    header,
+    .line,
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    header,
+    .line {
+      justify-content: space-between;
+    }
+    header {
+      border-bottom: 1px solid #cad6d1;
+      padding-bottom: 16px;
+    }
+    a {
+      color: #126550;
+      text-underline-offset: 3px;
+    }
+    h1 {
+      font-size: 28px;
+      margin: 26px 0 4px;
+      letter-spacing: -0.04em;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 0 0 12px;
+    }
+    p {
+      margin: 6px 0;
+    }
+    small,
+    .sub {
+      font-size: 13px;
+      color: #51665f;
+    }
+    .brand {
+      font-weight: 800;
+      letter-spacing: 0.14em;
+    }
+    button,
+    select,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      border: 1px solid #c5d3ce;
+      border-radius: 8px;
+      padding: 8px 12px;
+      background: white;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) {
+      background: #e7f3ef;
+      border-color: #448371;
+    }
+    button.primary {
+      background: #11654e;
+      color: white;
+      border-color: #11654e;
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) {
+      background: #094735;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    button.danger,
+    #notice[data-error="true"] {
+      color: #a22f23;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-block: 1px solid #cbd7d2;
+      margin: 20px 0;
+      padding: 16px 0;
+      gap: 12px;
+    }
+    .stats div + div {
+      border-left: 1px solid #cbd7d2;
+      padding-left: 22px;
+    }
+    .stats b {
+      display: block;
+      font-size: 24px;
+      font-variant-numeric: tabular-nums;
+    }
+    article {
+      background: white;
+      border: 1px solid #d9e2de;
+      border-radius: 14px;
+      padding: 22px;
+      min-width: 0;
+    }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.65fr) minmax(290px, 1fr);
+      gap: 18px;
+    }
+    .list {
+      display: grid;
+      gap: 7px;
+      max-height: 480px;
+      overflow: auto;
+    }
+    .list button {
+      text-align: left;
+    }
+    .list button[aria-current="true"] {
+      border-color: #11654e;
+      background: #eef8f4;
+    }
+    .list button small {
+      display: block;
+    }
+    .list:empty:after {
+      content: "아직 저장한 시도가 없습니다.";
+      font-size: 14px;
+      color: #51665f;
+      padding: 24px 0;
+    }
+    select,
+    textarea {
+      max-width: 100%;
+    }
+    textarea {
+      width: 100%;
+      resize: vertical;
+    }
+    #scenario {
+      width: 100%;
+      font-weight: 600;
+    }
+    #phrase {
+      font-size: 24px;
+      margin: 16px 0 12px;
+      color: #11654e;
+      font-weight: 700;
+    }
+    dl {
+      margin: 8px 0 18px;
+      display: grid;
+      grid-template-columns: 60px 1fr;
+      gap: 8px;
+    }
+    dt {
+      color: #50645e;
+    }
+    dd {
+      margin: 0;
+    }
+    #notice {
+      color: #11654e;
+      font-weight: 600;
+    }
+    #notice:empty {
+      display: none;
+    }
+    video {
+      width: 100%;
+      max-height: 350px;
+      background: #182e2a;
+      border-radius: 8px;
+    }
+    .actions {
+      margin: 12px 0;
+    }
+    .actions input {
+      width: 104px;
+      padding: 7px;
+    }
+    hr {
+      border: 0;
+      border-top: 1px solid #dfe5e2;
+      margin: 20px 0;
+    }
+    footer {
+      margin-top: 22px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    #review label {
+      display: block;
+      margin-top: 12px;
+    }
+    @media (max-width: 760px) {
+      main {
+        padding: 14px;
+      }
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      article {
+        padding: 16px;
+      }
+      .stats b {
+        font-size: 18px;
+      }
+      .stats div + div {
+        padding-left: 10px;
+      }
+      .stats {
+        gap: 6px;
+      }
+      .stats small {
+        font-size: 12px;
+      }
+      h1 {
+        font-size: 24px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <span class="brand">NIRM / REVIEW</span>
+      <div class="actions">
+        <a href="https://github.com/jadestern/nirm/issues" target="_blank" rel="noreferrer"
+          >개발 이슈 ↗</a
+        >
+        <select id="os" aria-label="실행 환경">
+          <option>Linux</option>
+          <option>macOS</option>
+        </select>
+      </div>
+    </header>
+    <h1>음성 시나리오 검토</h1>
+    <p class="sub" id="env"></p>
+    <div class="stats" aria-live="polite">
+      <div>한 번에 완료<b id="score">—</b><small id="count"></small></div>
+      <div>대기 시간 · P50 / P95<b id="time">—</b><small id="sample"></small></div>
+      <div>오작동<b id="errors">—</b><small id="safety"></small></div>
+    </div>
+    <div class="workspace">
+      <article>
+        <div class="line">
+          <h2 id="heading">새 시도</h2>
+          <small id="kind"></small>
+        </div>
+        <select id="scenario" aria-label="시나리오"></select>
+        <p id="phrase"></p>
+        <dl>
+          <dt>준비</dt>
+          <dd id="setup"></dd>
+          <dt>기대 결과</dt>
+          <dd id="expected"></dd>
+        </dl>
+        <div id="capture">
+          <div class="actions">
+            <button class="primary" id="record" disabled>창 + 마이크 녹화</button
+            ><button id="stop" class="danger" hidden>녹화 중지</button>
+            <button id="attach" disabled>영상 불러오기</button
+            ><input type="file" accept="video/*" hidden id="import" />
+          </div>
+          <small
+            >빈 테스트 창 하나만 선택하세요. 녹화가 시작되면 해당 창에서 명령을 한 번 말하세요. 최대 45초
+            후 자동으로 멈추고 이 브라우저에 저장합니다. 화면 전체와 시스템 소리는 수집하지
+            않습니다.</small
+          >
+        </div>
+        <p role="status" id="notice"></p>
+        <div id="review" hidden>
+          <video controls playsinline preload="metadata" id="movie"></video>
+          <div class="actions">
+            <button id="download">영상 저장</button><button id="still">현재 장면 PNG</button
+            ><small id="size"></small>
+          </div>
+          <hr />
+          <b>말이 끝난 순간과 결과가 보인 순간</b>
+          <p class="sub">영상을 멈추고 각 시점에서 버튼을 누르거나 초 단위로 입력하세요.</p>
+          <div class="actions">
+            <button id="markStart">발화 끝</button
+            ><input
+              type="number"
+              id="start"
+              min="0"
+              step=".001"
+              placeholder="초"
+              aria-label="발화 끝 초"
+            />
+            <button id="markEnd">결과 확인</button
+            ><input
+              type="number"
+              id="end"
+              min="0"
+              step=".001"
+              placeholder="초"
+              aria-label="결과 확인 초"
+            /><b id="elapsed"></b>
+          </div>
+          <label
+            >내 판정　<select id="verdict">
+              <option value="pending">판정 대기</option>
+              <option value="pass">성공</option>
+              <option value="fail">실패</option>
+              <option value="unknown">결과 미확인</option>
+              <option value="error">오작동</option>
+            </select></label
+          >
+          <small>다른 창 입력이나 의도하지 않은 동작은 최종 결과가 맞아도 오작동입니다.</small>
+          <label
+            >비공개 메모<textarea
+              rows="2"
+              id="note"
+              maxlength="1500"
+              placeholder="어느 단계에서 문제가 있었나요?"
+            ></textarea>
+          </label>
+          <div class="line">
+            <button id="save" class="primary">판정 저장</button
+            ><button class="danger" id="remove">시도 삭제</button>
+          </div>
+        </div>
+      </article>
+      <article>
+        <div class="line">
+          <h2>검토 목록</h2>
+          <button id="new" disabled>＋ 새 시도</button>
+        </div>
+        <div class="actions">
+          <button id="pending">대기만 보기</button><button id="export">집계 저장</button>
+        </div>
+        <div id="list" class="list"></div>
+        <hr />
+        <details open>
+          <summary>판정 기준</summary>
+          <p class="sub">
+            일반 작업은 추가 지시나 수동 수정 없이 한 번에 끝내야 성공입니다. 실패와 결과 미확인은 분모에
+            포함합니다. 판정 대기가 남으면 완료율은 확정하지 않습니다.
+          </p>
+          <p class="sub">
+            안전 사례는 취소나 재질문이 정답입니다. 일반 완료율에서 제외하고 오작동은 양쪽 모두에서
+            집계합니다.
+          </p>
+          <p class="sub">
+            속도는 시간 표시가 있는 일반 성공 건만 집계합니다. 필수 기준의 목표치는 첫 실측 후에
+            정합니다.
+          </p>
+        </details>
+      </article>
+    </div>
+    <footer class="sub">
+      v1 · 이 브라우저의 현재 주소에만 저장합니다. 브라우저 데이터를 지우면 사라집니다. 집계 파일에는
+      영상과 메모가 없습니다. GitHub 이슈와 댓글은 공개되며 이 페이지는 자동으로 업로드하지 않습니다.
+    </footer>
+  </main>
+  <script src="scenarios.js"></script>
+</html>
