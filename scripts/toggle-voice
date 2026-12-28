@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+root=$(realpath "$(dirname "$0")/..")
+if busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Toggle 2>/dev/null; then
+    exit 0
+fi
+exec /usr/bin/python "$root/stt/tray.py" --listen

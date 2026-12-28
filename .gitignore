@@ -1,0 +1,8 @@
+/target
+.venv/
+__pycache__/
+config/phrases.local.json
+.ruff_cache/
+
+.audio/
+.qwen/

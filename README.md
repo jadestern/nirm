@@ -1,0 +1,33 @@
+# stt
+
+Linux Wayland에서 한국어를 말하면 현재 커서 위치에 한 줄로 붙여넣는다. “창 닫아”도 그대로 글자로 입력한다.
+
+## 사용
+
+- `/usr/bin/python -m stt`로 트레이를 띄운다. 시작할 때 마이크는 꺼져 있다.
+- 트레이 아이콘을 눌러 듣기를 켜고 끈다. Super+M에 연결하는 명령은 `scripts/toggle-voice`다. 처음 실행할 때는 모델 준비 후 바로 듣는다.
+- 초록색이 되면 말하고, 입력이 끝날 때까지 대상 앱에 포커스를 둔다. 중지하면 미확정 문장은 버린다.
+- 우클릭 메뉴에서 짧은 말 모드와 개인 용어집을 선택한다. 용어는 `config/phrases.local.json`에 저장한다.
+
+## 로컬 제어
+
+실행 중인 앱은 세션 D-Bus의 `dev.stt.Dictation` 서비스에서 `/Voice` 객체를 제공한다. 토글은 `Toggle`, 준비 중인 듣기까지 취소하려면 `Stop`을 호출한다.
+
+```sh
+busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Stop
+```
+
+## 환경
+
+시스템 Python의 PySide6, 시스템 트레이, 세션 D-Bus, busctl, parec, pactl, flock, wl-clipboard, wtype이 필요하다. XWayland ChatGPT에는 xdotool을 사용한다.
+
+워커는 Python 3.12와 CUDA GPU, 로컬 Hugging Face 캐시의 CohereLabs/cohere-transcribe-2.0을 사용한다. 새 환경에서는 모델을 미리 준비하고 아래 명령으로 의존성을 설치한다.
+
+```sh
+uv venv --python 3.12
+uv pip install --index https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match -r requirements.txt
+```
+
+음성과 전사 결과를 앱에서 파일로 저장하지 않는다. 붙여넣기에 시스템 클립보드를 사용하므로 클립보드 관리자가 전사 내용을 기록할 수 있다. 64KiB 미만의 기존 텍스트만 복원을 시도하며 이미지 등은 유실될 수 있다.
+
+[인식 동작과 검증](docs/mvp.md)
