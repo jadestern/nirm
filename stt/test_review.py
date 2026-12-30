@@ -326,6 +326,7 @@ class ReviewTests(unittest.TestCase):
         self.tray.stop_dictation()
         self.tray.toggle()
         self.utterance(text="회의는 월요일.")
+        self.dispatch(dict(kind="settled", frames=47, utterance=1))
         self.utterance(text="아니 화요일에")
         self.utterance(text="볼까요?")
         self.tray.toggle()
@@ -727,3 +728,165 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(
             r.editor.toPlainText(), "TTS로 읽기.\nPTS로 확인. [24초 경계 확인]"
         )
+
+    @patch("stt.tray.commit_text")
+    def test_live_caption_only_final_writes_and_stale_cannot_reappear(self, commit):
+        self.tray.stop_dictation()
+        sent = []
+        self.tray.write = lambda **req: sent.append(req)
+        self.tray.toggle()
+        self.assertTrue(sent[0]["live"])
+        self.dispatch(dict(kind="listening"), dict(kind="speech", utterance=1))
+        caption = self.tray.caption
+        self.assertTrue(caption.isVisible())
+        self.assertTrue(caption.windowFlags() & Qt.WindowDoesNotAcceptFocus)
+        self.assertTrue(caption.windowFlags() & Qt.WindowTransparentForInput)
+        self.dispatch(dict(kind="level", rms=0.1))
+        self.assertGreater(caption.levels[-1], 0)
+        preview = dict(kind="preview", utterance=1)
+        self.dispatch(
+            dict(preview, end=8192, text="이거 확인"),
+            dict(preview, end=16384, text="이거 확인해 주세요"),
+            dict(preview, end=4096, text="늦은 결과"),
+        )
+        self.assertEqual(caption.stable, "이거 확인")
+        self.assertEqual(caption.text, "이거 확인해 주세요")
+        self.assertFalse(self.tray.order.pending)
+        commit.assert_not_called()
+        event = dict(utterance=1, start=0, end=18000, end_reason="silence")
+        final = dict(event, kind="final", text="음, 이거 이거 확인해 주세요 .")
+        self.dispatch(
+            dict(event, kind="endpoint"),
+            final,
+            final,
+            dict(preview, end=18000, text="늦은 결과"),
+        )
+        commit.assert_called_once_with("ctx", "이거 확인해 주세요.")
+        self.assertEqual(caption.text, "이거 확인해 주세요.")
+        self.assertEqual(self.app.clipboard().text(), "기존")
+        self.tray.toggle()
+        self.dispatch(dict(kind="stopped"))
+        self.assertFalse(caption.isVisible())
+        self.assertIsNone(self.tray.caption)
+        self.assertIsNone(self.tray.review)
+        self.tray.open_review.trigger()
+        self.assertEqual(self.tray.review.editor.toPlainText(), "이거 확인해 주세요.")
+        self.tray.review.reset.click()
+        self.assertEqual(self.tray.review.editor.toPlainText(), final["text"])
+
+    @patch("stt.tray.commit_text")
+    def test_live_hold_joins_correction_and_preserves_negation(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.utterance(text="회의는 월요일.")
+        commit.assert_not_called()
+        self.utterance(text="아니, 화요일로 잡아 줘.")
+        commit.assert_called_once_with("ctx", "회의는 화요일로 잡아 줘.")
+        self.utterance(text="그리고.")
+        self.assertEqual(commit.call_count, 1)
+        self.utterance(text="12개는 절대 배포하지 마세요.")
+        commit.assert_called_with("ctx", " 그리고 12개는 절대 배포하지 마세요.")
+
+    @patch("stt.tray.commit_text")
+    def test_live_early_and_late_settle_and_finish(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        event = dict(utterance=1, start=0, end=16000, end_reason="silence")
+        self.dispatch(
+            dict(kind="speech", utterance=1),
+            dict(event, kind="endpoint"),
+            dict(kind="settled", frames=47, utterance=1),
+            dict(event, kind="final", text="내일은 월요일."),
+        )
+        commit.assert_called_once_with("ctx", "내일은 월요일.")
+        self.utterance(text="다음 주 화요일.")
+        self.dispatch(dict(kind="settled", frames=47, utterance=1))
+        self.assertEqual(commit.call_count, 1)
+        self.dispatch(
+            dict(kind="settled", frames=47, utterance=2),
+            dict(kind="settled", frames=47, utterance=2),
+        )
+        self.assertEqual(commit.call_count, 2)
+        self.utterance(text="오후 세 시")
+        self.assertEqual(commit.call_count, 2)
+        self.tray.toggle()
+        self.dispatch(dict(kind="stopped"))
+        commit.assert_called_with("ctx", " 오후 세 시")
+        self.assertEqual(commit.call_count, 3)
+
+    @patch("stt.tray.commit_text")
+    def test_live_cancel_and_failed_commit_never_retry(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.dispatch(dict(kind="listening"))
+        self.utterance(text="그리고")
+        self.tray.stop_dictation()
+        self.assertIsNone(self.tray.caption)
+        self.dispatch(dict(kind="settled", frames=47, utterance=1))
+        commit.assert_not_called()
+        self.tray.toggle()
+        commit.side_effect = OSError
+        self.utterance(text="첫 문장.")
+        self.utterance(text="다음 문장.")
+        self.tray.toggle()
+        self.dispatch(dict(kind="stopped"))
+        self.assertEqual(commit.call_count, 1)
+        self.assertEqual(len(self.tray.recent), 2)
+
+    def test_polish_retains_literals_repetition_and_negatives(self):
+        from .formatting import polish, needs_more
+
+        for text in (
+            "안 안 돼",
+            "절대 배포하지 마세요.",
+            "정말 정말 좋아요!",
+            "어음 발행",
+            "3.14와 14:00",
+            "“이거 이거”",
+            "`이거 이거`",
+            "https://example.com/어",
+        ):
+            self.assertEqual(polish(text), text)
+        for text in (
+            "회의는 월요일.",
+            "오후 세 시",
+            "그리고",
+            "예를 들어서",
+            "먼저 확인하고",
+        ):
+            self.assertTrue(needs_more(text))
+        self.assertFalse(needs_more("지금 확인해 주세요."))
+
+    @patch("stt.tray.commit_text")
+    def test_live_internal_pause_does_not_type_until_boundary(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.utterance("pause", "먼저 확인하고")
+        self.dispatch(dict(kind="settled", utterance=1, frames=23))
+        commit.assert_not_called()
+        self.utterance("pause", "두 번째 항목도 정리해 줘.")
+        commit.assert_not_called()
+        self.dispatch(dict(kind="settled", utterance=2, frames=23))
+        commit.assert_called_once_with("ctx", "먼저 확인하고 두 번째 항목도 정리해 줘.")
+        self.dispatch(dict(kind="settled", utterance=2, frames=47))
+        self.assertEqual(commit.call_count, 1)
+
+    @patch("stt.tray.commit_text")
+    def test_live_failure_keeps_held_text_out_of_input(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.utterance(text="그런데")
+        self.dispatch(dict(kind="error", code="incomplete"))
+        commit.assert_not_called()
+        self.assertIsNone(self.tray.caption)
+        self.tray.open_review.trigger()
+        self.assertIn("그런데", self.tray.review.original)
+        self.assertIn("확인 필요", self.tray.review.original)
+
+    @patch("stt.tray.commit_text")
+    def test_short_speech_opt_in_skips_adaptive_hold(self, commit):
+        self.tray.stop_dictation()
+        self.tray.fast.setChecked(True)
+        self.tray.toggle()
+        self.utterance(text="월요일")
+        commit.assert_called_once_with("ctx", "월요일")

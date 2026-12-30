@@ -159,6 +159,8 @@ class Review(QDialog):
             self.edit_rules.setEnabled(False)
             self.apply_rules.setEnabled(False)
         self.rules.setPlainText(self.saved)
+        if self.recent_count:
+            self.transform(formatting.polish, "문장 정리", initial=True)
         if self.saved.strip():
             self.apply_dictionary(initial=True)
         self.baseline = self.editor.toPlainText()

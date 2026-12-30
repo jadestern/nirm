@@ -228,3 +228,34 @@ def restate(text):
         return new
 
     return _RESTATE.sub(replace, text)
+
+
+# A decoder may add a period even to unfinished speech. Prefer explicit Korean
+# continuations and easily restated dates/times over punctuation alone.
+_CONTINUATION = re.compile(
+    r"(?:^|\s)(?:그리고|그래서|그런데|그러니까|그러면|하지만|왜냐하면|"
+    r"예를 들어(?:서)?|일단|아니|정정|[월화수목금토일]요일|"
+    r"(?:[0-9]{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열) ?시|"
+    r"[가-힣]+(?:하고|해서|면서|는데|지만|거나|니까|으면|을|를|은|는))$"
+)
+
+
+def needs_more(text):
+    return text.endswith((",", "…")) or bool(_CONTINUATION.search(text.rstrip(".!? ")))
+
+
+def join_speech(before, after):
+    # Remove a speculative full stop at a soft break, never a question mark.
+    if needs_more(before):
+        before = before.removesuffix(".")
+    return before + " " + after
+
+
+def polish(text):
+    """Conservative local edits only. Avoid rewriting quoted text and code."""
+    if has_warning(text) or any(
+        c in text for c in ("`", '"', "“", "”", "://", "=>", "==", "()", "{}", "‘", "’")
+    ):
+        return text
+    result = clean_speech(restate(text))
+    return re.sub(r"(?<=[가-힣]) +([,.!?])(?=\s|$)", r"\1", result)

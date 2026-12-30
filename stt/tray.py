@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 from . import formatting
 from .input_method import commit_text, focused_context
 from .review import Review
+from .caption import Caption
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "stt"
@@ -191,6 +192,8 @@ class TranscriptOrder:
 class VoiceTray(QSystemTrayIcon):
     def __init__(self):
         super().__init__()
+        self.caption = None
+        self.held = None
         self.direct = False
         self.epoch = self.serial = 0
         self.order = self.lines = self.review = None
@@ -346,10 +349,15 @@ class VoiceTray(QSystemTrayIcon):
             self.finishing = True
             self.draft_action.setEnabled(False)
             self.status("마지막 문장 확인 중 · 우클릭 메뉴에서 취소", "#f9bd53")
+            if self.caption:
+                self.caption.display("마무리 중", self.caption.text)
             self.write(op="finish")
 
     def begin(self, *, draft, direct=False):
         self.sent = []
+        self.held = None
+        self.settled = {}
+        self.preview_end = 0
         self.blocked = ""
         self.rules = {}
         if direct or not draft:
@@ -372,6 +380,7 @@ class VoiceTray(QSystemTrayIcon):
             source="mic",
             mode="continuous",
             draft=draft,
+            live=direct,
             silence=7 if self.fast.isChecked() else 23,
             glossary=self.boost.isChecked(),
         )
@@ -392,6 +401,11 @@ class VoiceTray(QSystemTrayIcon):
         self.status("연결 중", "#f9bd53")
 
     def idle(self):
+        if self.caption:
+            self.caption.hide()
+            self.caption.deleteLater()
+            self.caption = None
+        self.held = None
         self.epoch = 0
         self.order = self.lines = None
         self.finishing = False
@@ -411,6 +425,11 @@ class VoiceTray(QSystemTrayIcon):
         self.status("마이크 꺼짐 · 클릭해서 받아쓰기 시작", "#b8c3d2", True)
 
     def show_review(self, *, missing=False):
+        if self.held:
+            if missing:
+                self.lines.append(self.held[1])
+            else:
+                self.flush_held()
         lines = self.lines
         if missing and lines:
             lines[-1] += f" [{len(lines) + 1}번째 구간부터 확인 필요]"
@@ -428,7 +447,8 @@ class VoiceTray(QSystemTrayIcon):
         warning = self.blocked
         if missing and not warning:
             warning = "일부 구간이 누락되었습니다. 이미 입력한 내용을 확인하세요."
-        if not warning and formatting.spelling(" ".join(lines), self.rules) != " ".join(
+        cleaned = " ".join(formatting.polish(line) for line in lines)
+        if not warning and formatting.spelling(cleaned, self.rules) != " ".join(
             self.sent
         ):
             warning = "입력 후 정정된 부분이 있습니다. 원래 문장과 비교하세요."
@@ -503,8 +523,17 @@ class VoiceTray(QSystemTrayIcon):
         if self.lines is None:
             self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
         elif not self.finishing:
+            if self.direct and self.caption is None:
+                self.caption = Caption()
+                if not self.caption.open():
+                    self.caption.deleteLater()
+                    self.caption = None
+                    self.showMessage(
+                        APP_NAME,
+                        "자막 모듈을 불러오지 못했습니다. 자동 입력은 계속합니다.",
+                    )
             self.status(
-                "구간별 입력 중 · 클릭해서 완료"
+                "실시간 받아쓰기 중 · 클릭해서 완료"
                 if self.direct
                 else "초안 녹음 중 · 클릭해서 완료",
                 "#25e0b0",
@@ -539,6 +568,9 @@ class VoiceTray(QSystemTrayIcon):
                     continue
                 elif kind == "listening":
                     self.on_listening()
+                elif kind in ("level", "preview", "settled"):
+                    if self.direct:
+                        self.live_event(event)
                 elif kind == "stopped" and self.finishing:
                     self.show_review(
                         missing=bool(
@@ -552,12 +584,63 @@ class VoiceTray(QSystemTrayIcon):
                         self.deliver(event)
                     else:
                         self.append_segment(event)
+                elif self.direct and self.caption and not self.finishing:
+                    if kind == "speech":
+                        self.caption.display(
+                            "듣는 중", self.held[1] if self.held else ""
+                        )
+                    elif kind == "endpoint":
+                        self.caption.display("정리 중", self.caption.text, partial=True)
             except (ValueError, TypeError, KeyError):
                 if self.lines is not None:
                     self.show_review(missing=True)
                 else:
                     self.cancel_recording()
                     self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
+
+    def live_event(self, event):
+        # Neither text hypotheses nor amplitude events consume final credits.
+        if event["kind"] == "level":
+            rms = event.get("rms")
+            if self.caption and isinstance(rms, (float, int)) and 0 <= rms <= 1:
+                self.caption.meter(rms)
+            return
+        seq = event.get("utterance")
+        if type(seq) is not int or seq != self.order.spoken:
+            return
+        if event["kind"] == "settled":
+            frames = event.get("frames")
+            if seq != self.order.ended or seq < 1 or frames not in (23, 47):
+                return
+            if self.held and self.held[0] == seq:
+                if frames == 47 or not formatting.needs_more(self.held[1]):
+                    self.flush_held()
+            elif seq not in self.order.delivered:
+                self.settled[seq] = max(frames, self.settled.get(seq, 0))
+            return
+        end = event.get("end")
+        if (
+            self.caption
+            and not self.finishing
+            and seq > self.order.ended
+            and type(end) is int
+            and end > self.preview_end
+            and isinstance(event.get("text"), str)
+        ):
+            self.preview_end = end
+            text = single_line(event["text"])
+            if self.held:
+                text = formatting.join_speech(self.held[1], text)
+            self.caption.display(
+                "입력 중단 · 검토용 녹음" if self.blocked else "듣는 중",
+                text,
+                partial=True,
+            )
+
+    def flush_held(self):
+        _, text = self.held
+        self.held = None
+        self.commit_sentence(text)
 
     def append_segment(self, event):
         text = single_line(event["text"])
@@ -568,29 +651,68 @@ class VoiceTray(QSystemTrayIcon):
         if not self.direct:
             self.lines.append(text)
             return
-        text = formatting.restate(text)
+        seq = event["utterance"]
+        if self.held:
+            text = formatting.join_speech(self.held[1], text)
+            self.held = None
+        quiet = self.settled.pop(seq, 0)
+        if event["end_reason"] == "silence":
+            quiet = max(quiet, 23)
+        required = 47 if formatting.needs_more(text) else 23
+        if (
+            not unsafe
+            and not self.fast.isChecked()
+            and event["end_reason"] in ("pause", "silence")
+            and quiet < required
+        ):
+            self.held = (seq, text)
+            if self.caption and not self.finishing and seq == self.order.spoken:
+                self.caption.display("이어 듣는 중", text)
+            return
+        self.commit_sentence(text, unsafe=unsafe)
+
+    def commit_sentence(self, text, *, unsafe=False):
+        cleaned = formatting.polish(text)
         if self.lines and not self.blocked and not unsafe:
-            joined = self.lines[-1] + " " + text
+            joined = self.sent[-1] + " " + cleaned
             revised = formatting.restate(joined)
             if revised != joined:
-                self.lines[-1] = revised
+                self.lines[-1] = formatting.join_speech(self.lines[-1], text)
                 self.blocked = "앞 구간을 정정했습니다. 검토창의 수정본을 복사해 원래 문장을 교체하세요."
+                self.caption_result(revised)
                 return
         self.lines.append(text)
-        if self.blocked:
-            return
-        if unsafe or QApplication.activeWindow() is not None or self.menu.isVisible():
-            self.blocked = "자동 입력을 중단했습니다. 이미 입력한 구간을 확인하세요."
-            return
-        result = formatting.spelling(text, self.rules)
-        try:
-            commit_text(self.context, (" " if self.sent else "") + result)
-        except OSError:
-            self.blocked = (
-                "Fcitx5 입력 확인 실패 · 원래 입력창을 확인한 뒤 필요하면 복사하세요."
-            )
-            return
-        self.sent.append(result)
+        if not self.blocked:
+            if (
+                unsafe
+                or QApplication.activeWindow() is not None
+                or self.menu.isVisible()
+            ):
+                self.blocked = (
+                    "자동 입력을 중단했습니다. 이미 입력한 구간을 확인하세요."
+                )
+            else:
+                result = formatting.spelling(cleaned, self.rules)
+                try:
+                    commit_text(self.context, (" " if self.sent else "") + result)
+                except OSError:
+                    self.blocked = "Fcitx5 입력 확인 실패 · 원래 입력창을 확인한 뒤 필요하면 복사하세요."
+                else:
+                    self.sent.append(result)
+                    self.caption_result(result)
+                    return
+        self.caption_result(text)
+
+    def caption_result(self, text):
+        if (
+            self.caption
+            and self.order.ended == self.order.spoken
+            and not self.order.pending
+        ):
+            if self.blocked:
+                self.caption.display("입력 중단 · 최근 받아쓰기에서 확인", text)
+            else:
+                self.caption.display("입력 요청 완료", text, fade=True)
 
     def deliver(self, event):
         text = single_line(event["text"]).rstrip(".").rstrip()

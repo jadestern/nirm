@@ -37,3 +37,16 @@ extern "C" void configure_review(QWindow *window) {
     layer->setActivateOnShow(false);
     new ClickToEdit(window, layer);
 }
+
+// Captions are never interactive, even after a pointer or touch event.
+extern "C" void configure_caption(QWindow *window) {
+    using Layer = LayerShellQt::Window;
+    auto *layer = Layer::get(window);
+    layer->setScope(QStringLiteral("stt-caption"));
+    layer->setLayer(Layer::LayerOverlay);
+    layer->setAnchors(Layer::AnchorBottom);
+    layer->setMargins(QMargins(0, 0, 0, 48));
+    layer->setExclusiveZone(0);
+    layer->setKeyboardInteractivity(Layer::KeyboardInteractivityNone);
+    layer->setActivateOnShow(false);
+}
