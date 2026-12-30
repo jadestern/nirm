@@ -33,6 +33,11 @@ class Review(QDialog):
         self.apply_rules = QPushButton("사전 적용")
         tools.addWidget(self.apply_rules)
         self.apply_rules.clicked.connect(self.apply_dictionary)
+        self.number = QPushButton("목록 정리")
+        tools.addWidget(self.number)
+        self.number.clicked.connect(
+            lambda: self.transform(formatting.numbered_list, "목록 정리")
+        )
         self.rules = QPlainTextEdit()
         self.rules.setPlaceholderText(
             "한 줄에 한 쌍씩 입력하세요. 예시\n도커 컴포즈 => Docker Compose\n엔진엑스 => nginx"

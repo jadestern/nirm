@@ -122,3 +122,32 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(self.app.clipboard().text(), "기존")
             r.reject()
             other.reject()
+
+    def test_list_edit_preserves_intro_and_undo(self):
+        self.utterance()
+        self.tray.finish_draft()
+        self.dispatch(dict(kind="stopped"))
+        r = self.tray.review
+        source = "이번 주 할 일. 첫째, 로그 확인 둘째 테스트 실행 셋째 결과 공유"
+        r.editor.setPlainText(source)
+        r.number.click()
+        self.assertEqual(
+            r.editor.toPlainText(),
+            "이번 주 할 일.\n1. 로그 확인\n2. 테스트 실행\n3. 결과 공유",
+        )
+        r.editor.undo()
+        self.assertEqual(r.editor.toPlainText(), source)
+        self.assertEqual(self.app.clipboard().text(), "기존")
+
+    def test_only_ordered_lists(self):
+        from .formatting import numbered_list
+
+        self.assertEqual(numbered_list("첫 번째 사과 두번째 배"), "1. 사과\n2. 배")
+        for source in (
+            "첫째 아이",
+            "첫째 가 셋째 나",
+            "첫째 둘째 나",
+            "첫째 가 둘째",
+            "1. 그대로\n2. 유지",
+        ):
+            self.assertEqual(numbered_list(source), source)
