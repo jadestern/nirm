@@ -1,10 +1,10 @@
 # STT 세션 인수인계
 
-2026-12-31 · [jadestern/stt](https://github.com/jadestern/stt) · main · Rust와 GPUI 기본 실행, 실시간 자막과 문장별 자동 입력, 최근 10문장 검토
+2026-12-31 · [jadestern/stt](https://github.com/jadestern/stt) · main · Rust, ONNX Runtime과 GPUI 기본 실행, 실시간 자막과 문장별 자동 입력, 최근 10문장 검토
 
 ## 다음 세션에서 먼저 할 일
 
-작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 전사에는 GPU를 쓰지 않는다. 화면은 GPUI로 그린다. Cohere Transcribe 2 Nano CPU 단일 모델을 유지한다.
+작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 전사에는 GPU를 쓰지 않는다. 화면은 GPUI로 그린다. Cohere Transcribe 2 Nano CPU 단일 모델을 유지한다. 이 PC는 `models/nano-onnx/enabled`로 ONNX가 기본이다. 새 설치에는 [모델 변환](../README.md#nano-onnx-준비)이 필요하다. 기존 엔진은 `STT_ENGINE=torch`로 비교한다.
 
 가장 먼저 **오른쪽 Ctrl 누름 → 실물 마이크 → 실시간 자막 → 키 해제 → 정리한 문장을 Codex에 한 번 입력 → 트레이에서 최근 받아쓰기 검토**를 한 번에 검증할 것. 각 부분은 시험했으나 최신 코드로 전체 흐름을 실측하지 않았다. 현재 사용자가 검토창을 편집하고 있을 수 있다. 상태 확인 전 트레이를 종료하지 않는다.
 
@@ -32,7 +32,8 @@ pactl get-default-source
 |---|---|
 | `src/app.rs`, `src/dictation.rs` | Toggle, 세션 순서, 보류·확정과 발화별 전송, 최근 10문장 |
 | `src/worker.rs`, `src/vad.rs` | 수음, Silero ONNX, 단독 finish, [stt/1](plugin.md)과 비공개 자막 이벤트 |
-| `src/engine.rs`, `stt/inference.py` | 동일 사용자 Unix 소켓으로 공유 Nano CPU 추론 서비스 사용 |
+| `src/engine.rs`, `src/server.rs` | 동일 사용자 Nano 공유 서버, PyTorch 복귀 시 `stt/inference.py` |
+| `src/onnx.rs`, `src/onnx/`, `scripts/export-onnx.py` | Nano 전처리, 한국어 디코딩과 용어 가중치, 오프라인 변환 |
 | `src/desktop.rs`, `fcitx5/stt.cpp` | 트레이와 D-Bus, Focus와 Commit의 입력 컨텍스트 검증 |
 | `src/caption.rs`, `src/curves.rs` | 하단 GPUI 자막과 fframes로 생성한 곡선. 동작 줄이기는 `STT_REDUCED_MOTION=1` |
 | `src/review.rs`, `src/text.rs` | GPUI 검토창, 교정 후보, 표기 저장과 문장 정리 |
@@ -41,7 +42,7 @@ Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`
 
 ## 검증 결과와 남은 확인
 
-1. Rust 시험 16개와 PCM 통합 시험 2개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
+1. [ONNX 비교](mvp.md#nano-onnx-전환-검증)에서 한국어 380건의 전사문과 개인 용어 효과가 일치했다. 개인 용어를 적용한 추론 중앙값은 571ms에서 370ms로 줄었다. Rust 시험 21개와 PCM 통합 시험 2개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
 2. 실제 Codex 입력창에 Fcitx5로 테스트 문구를 넣고 화면에서 확인했다. 당시 두 번째 테스트는 토글 스크립트와 고정 문구를 사용했다. 물리 단축키와 실제 음성의 통합 시험은 아니다. 실제 입력 시험 시 기존 초안 보존, Enter 금지.
 3. 격리된 Wayland에서 실시간 자막은 키보드와 포인터 입력 없이 표시됐다. 최근 3문장 검토 레이어를 클릭한 뒤 편집하고 Ctrl+S로 임시 사전에 저장했다. 실제 사용자 환경에서는 검토창을 닫은 다음 원래 앱에 연속 입력되는지 추가 확인한다.
 4. Codex에서 주변 문장을 제공하지 않아 앞서 전송한 텍스트를 안전하게 대조하기 어렵다. Fcitx5가 요청을 수락해도 앱의 실제 반영까지 보장하지 않는다. 한 앱이 여러 입력란에 같은 컨텍스트를 쓰면 포커스 이동을 놓칠 수 있다. 터미널과 개별 웹 편집기 호환성은 미확인이다.
@@ -58,6 +59,6 @@ cargo test --locked --release -- --include-ignored
 .venv/bin/python -m unittest stt.test_worker stt.test_plugin stt.test_inference stt.test_standalone
 TRANSFORMERS_VERBOSITY=error .venv/bin/python stt/worker.py </dev/null
 fish -n scripts/stt.fish
-ruff check stt fcitx5
+ruff check stt fcitx5 scripts/export-onnx.py
 git diff --check
 ```

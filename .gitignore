@@ -7,3 +7,4 @@ config/phrases.local.json
 .audio/
 .qwen/
 config/spelling.local.txt
+/models/nano-onnx/

@@ -9,24 +9,33 @@ pub struct Vad {
 }
 impl Vad {
     pub fn load() -> Result<Self> {
-        let packages = std::path::Path::new(".venv/lib/python3.12/site-packages");
-        let lib = std::fs::read_dir(packages.join("onnxruntime/capi"))?
-            .flatten()
-            .map(|f| f.path())
-            .find(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("libonnxruntime.so.")
-            })
-            .ok_or_else(|| anyhow!("ONNX runtime missing"))?;
+        let (lib, model) = if crate::engine::use_onnx()? {
+            let dir = std::path::Path::new(crate::onnx::MODEL);
+            (dir.join("libonnxruntime.so"), dir.join("silero.onnx"))
+        } else {
+            let packages = std::path::Path::new(".venv/lib/python3.12/site-packages");
+            let lib = std::fs::read_dir(packages.join("onnxruntime/capi"))?
+                .flatten()
+                .map(|f| f.path())
+                .find(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("libonnxruntime.so.")
+                })
+                .ok_or_else(|| anyhow!("ONNX runtime missing"))?;
+            (
+                lib,
+                packages.join("silero_vad/data/silero_vad_16k_op15.onnx"),
+            )
+        };
         let env = ort::init_from(lib.canonicalize()?)?.build()?;
         let session = Session::builder(&env)?
             .with_intra_threads(1)
             .map_err(|e| anyhow!("{e}"))?
             .with_inter_threads(1)
             .map_err(|e| anyhow!("{e}"))?
-            .commit_from_file(packages.join("silero_vad/data/silero_vad_16k_op15.onnx"))?;
+            .commit_from_file(model)?;
         Ok(Self {
             session,
             state: vec![0.; 256],

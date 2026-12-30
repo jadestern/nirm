@@ -72,7 +72,11 @@ busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Stop
 
 입력창에서 한글 조합을 끝낸 뒤 녹음을 시작한다. Fcitx5가 비밀번호·민감 입력으로 표시하거나 한글이 조합 중이면 전송하지 않는다. 포커스 이탈이나 컨텍스트 변경이 감지되거나 애드온이 없으면 검토창에서 직접 복사한다. 같은 앱이 여러 입력란에서 하나의 컨텍스트를 공유하면 이동을 감지하지 못할 수 있다.
 
-Rust 워커는 아래 Python 3.12 가상환경에서 Silero 모델과 ONNX Runtime 공유 라이브러리를 읽는다. 공유 음성 인식 서비스는 Python, PyTorch와 Transformers에서 Cohere Transcribe 2 Nano 하나만 사용한다. 전사는 CPU FP32 6스레드로 실행하며 GPU나 API 키가 필요 없다. 아래 명령은 저장소 루트에서 실행한다. 최초 설치와 모델 다운로드에만 인터넷이 필요하다.
+### Nano ONNX 준비
+
+전사는 Cohere Transcribe 2 Nano를 CPU FP32 6스레드로 실행한다. Rust가 특징 추출, 한국어 디코딩, 개인 용어 가중치와 모델 공유를 담당한다. Nano와 Silero는 로컬 ONNX Runtime을 사용한다. GPUI는 그래픽 장치로 화면을 그린다. 기본 전사 중 Python과 LibTorch는 로드하지 않는다. Fcitx5 입력에는 기존 C++ 애드온이 필요하다.
+
+아래는 새 환경에서 모델을 한 번 변환하고 확인하는 절차다. 설치와 최초 모델 다운로드에만 인터넷이 필요하다. 기존 Python 환경과 모델 캐시가 있으면 `onnx` 설치부터 진행한다. 변환할 때 약 1.8GiB의 디스크 공간이 추가로 필요하다. 이미 변환한 디렉터리는 덮어쓰지 않는다.
 
 ```sh
 uv venv --python 3.12
@@ -84,10 +88,17 @@ snapshot_download(MODEL_ID, revision=MODEL_REVISION, allow_patterns=[
     "*.json", "*.jinja", "model.safetensors"
 ])
 PYTHON
-.venv/bin/python stt/worker.py </dev/null
+uv pip install --python .venv/bin/python onnx==1.24.0
+PYTHONPATH=. HF_HUB_OFFLINE=1 OMP_NUM_THREADS=6 MKL_NUM_THREADS=6 \
+    .venv/bin/python scripts/export-onnx.py models/nano-onnx
+STT_ENGINE=onnx scripts/stt-plugin </dev/null
 ```
 
-기존 설치는 실행 중인 트레이와 플러그인을 먼저 종료한다. 가상환경이 있으면 첫 줄을 건너뛰고 의존성과 모델을 갱신한다. 마지막 명령이 `ready`를 출력하면 오프라인 전사가 준비된 상태다. 캐시가 빠졌을 때 다른 모델이나 원격 API로 전환하지 않는다.
+`ready`를 확인한 뒤 `touch models/nano-onnx/enabled`로 ONNX를 기본으로 지정한다. 대기 중인 트레이와 플러그인을 종료하고 다시 실행한다. 변환된 디렉터리에는 추론 라이브러리까지 포함되므로 신뢰하는 로컬 변환 결과만 사용한다. 이 디렉터리는 Git에서 제외한다.
+
+- `STT_ENGINE=onnx` 또는 `STT_ENGINE=torch`는 실행할 때만 엔진을 지정한다. 선택한 엔진이 실패하면 자동 전환하지 않는다.
+- 복귀할 때는 가상환경과 원본 모델 캐시를 유지한 상태에서 `rm models/nano-onnx/enabled` 후 재시작한다. 표시 파일이 없는 기존 설치에서는 Rust가 기존 PyTorch 추론 서비스에 연결한다.
+- `STT_LEGACY=1`은 트레이와 워커까지 기존 Python 구현으로 실행한다. 두 추론 엔진을 동시에 선택한 클라이언트가 있으면 각 엔진이 메모리를 별도로 사용한다.
 
 음성과 전사 결과를 앱에서 파일로 저장하지 않는다. 자동 입력은 클립보드와 키 입력 합성을 사용하지 않는다. 검토창에서 복사 버튼을 누르면 클립보드 관리자가 해당 내용을 기록할 수 있다.
 
@@ -117,7 +128,7 @@ with Client() as stt:
 
 ## 동시 실행
 
-단독 트레이와 플러그인을 어느 쪽부터 실행해도 같은 사용자 런타임의 로컬 CPU 모델 하나를 공유한다. 마이크 점유, 세션과 용어는 각 워커가 관리한다. 별도 서비스 설치는 필요 없다. 모든 워커를 종료하면 약 30초 뒤 추론 프로세스가 종료되고 RAM을 반환한다. 트레이에서 듣기만 중지하면 모델은 준비 상태를 유지한다.
+단독 트레이와 플러그인을 어느 쪽부터 실행해도 같은 사용자 런타임과 같은 엔진을 쓰면 로컬 CPU 모델 하나를 공유한다. 마이크 점유, 세션과 용어는 각 워커가 관리한다. 별도 서비스 설치는 필요 없다. 모든 워커를 종료하면 약 30초 뒤 추론 프로세스가 종료되고 RAM을 반환한다. 트레이에서 듣기만 중지하면 모델은 준비 상태를 유지한다.
 
 모델 버전이나 추론 장치가 다른 워커는 중복 적재 없이 기동에 실패한다. 이때는 기존 워커를 모두 종료하고 30초가 지난 뒤 다시 실행한다.
 

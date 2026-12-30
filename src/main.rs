@@ -5,7 +5,9 @@ mod desktop;
 mod dictation;
 mod engine;
 mod hotkey;
+mod onnx;
 mod review;
+mod server;
 mod text;
 mod vad;
 mod worker;
@@ -17,6 +19,7 @@ fn main() -> anyhow::Result<()> {
             demo();
             Ok(())
         }
+        Some("--onnx-server") => server::serve(),
         Some("--plugin") => worker::run(false),
         Some("--worker") => worker::run(true),
         Some("--listen") => app::run(true),
