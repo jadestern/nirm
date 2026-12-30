@@ -14,7 +14,8 @@ import time
 
 import numpy as np
 from .generation import Incomplete
-from .worker import Segmenter, load, start_microphone
+from .worker import Segmenter, start_microphone
+from .inference_client import Connection, connect, Overload
 
 VERSION = 1
 MAX_OUTSTANDING = 4
@@ -26,7 +27,7 @@ def send(kind, **fields):
 
 
 class Decoder:
-    """Ordered finals, one replaceable preview, one GPU thread."""
+    """Ordered finals, one replaceable preview, one inference connection."""
 
     def __init__(self, infer):
         self.infer = infer
@@ -65,26 +66,33 @@ class Decoder:
                 meta, samples, terms = self.pending.popleft()
                 generation, cached = self.generation, self.cache
                 self.cache = None
-            key = meta["epoch"], meta["utterance"], meta["start"], meta["end"]
-            try:
-                if cached and cached[0] == key:
-                    text = cached[1]
-                else:
-                    text = self.infer(samples, boost=bool(terms), phrases=terms).strip()
-                result = dict(meta, text=text)
-            except Exception as exc:
-                code = "incomplete" if isinstance(exc, Incomplete) else "inference"
-                result = dict(kind="error", epoch=meta["epoch"], code=code)
-            with self.cv:
-                if self.closed or generation != self.generation:
-                    continue
-                if meta["kind"] == "preview":
-                    # A failed speculative job cannot end the live recording.
-                    if result["kind"] != "error":
-                        self.cache = (key, text)
-                    continue
-                self.results.put(result)
-            self.writer.sendall(b".")
+            self.decode(meta, samples, terms, generation, cached)
+            del meta, samples, terms, cached
+
+    def decode(self, meta, samples, terms, generation, cached):
+        key = meta["epoch"], meta["utterance"], meta["start"], meta["end"]
+        try:
+            if cached and cached[0] == key:
+                text = cached[1]
+            else:
+                text = self.infer(meta, samples, terms).strip()
+            meta.pop("mic", None)
+            result = dict(meta, text=text)
+        except Exception as exc:
+            code = "incomplete" if isinstance(exc, Incomplete) else "inference"
+            if isinstance(exc, Overload):
+                code = "overload"
+            result = dict(kind="error", epoch=meta["epoch"], code=code)
+        with self.cv:
+            if self.closed or generation != self.generation:
+                return
+            if meta["kind"] == "preview":
+                # A failed speculative job cannot end the live recording.
+                if result["kind"] != "error":
+                    self.cache = (key, text)
+                return
+            self.results.put(result)
+        self.writer.sendall(b".")
 
     def close(self):
         with self.cv:
@@ -92,6 +100,8 @@ class Decoder:
             self.pending.clear()
             self.cv.notify()
 
+        if isinstance(self.infer, Connection):
+            self.infer.close()
         self.thread.join()
         self.reader.close()
         self.writer.close()
@@ -252,7 +262,9 @@ class Session:
                     return
                 meta["end_reason"] = reason
                 self.outstanding.append(meta)
-            if not self.decoder.submit(dict(meta, kind=kind), samples, self.terms):
+            if not self.decoder.submit(
+                dict(meta, kind=kind, mic=self.mic is not None), samples, self.terms
+            ):
                 self.stop("overload")
                 return
             # Only this thread publishes results, after the decoder accepts the job.
@@ -278,14 +290,17 @@ class Session:
 
 def serve(vad, decoder):
     session = Session(vad, decoder)
-    send("ready", version=VERSION, rate=16000)
     pending = bytearray()
     try:
+        send("ready", version=VERSION, rate=16000)
         while True:
             mic = session.mic
             ready, _, _ = select.select(
                 [0, decoder.reader] + ([mic.stdout] if mic else []), [], [], 0.25
             )
+            if decoder.infer.disconnected():
+                session.stop("inference")
+                raise RuntimeError("STT engine disconnected")
             if 0 in ready:
                 chunk = os.read(0, 65536)
                 if not chunk:
@@ -324,15 +339,16 @@ def serve(vad, decoder):
             ):
                 session.stop("no_pcm")
     finally:
-        session.stop()
-        decoder.close()
+        try:
+            session.stop()
+        finally:
+            decoder.close()
 
 
 def main():
     os.environ["HF_HUB_OFFLINE"] = "1"
     vad = Segmenter()
-    infer = load({})
-    infer(np.zeros(16000, np.float32))
+    infer = connect()
     serve(vad, Decoder(infer))
 
 

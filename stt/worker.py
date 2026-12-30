@@ -21,31 +21,32 @@ def prefixes(tokenizer, terms, weight):
     return result
 
 
-def load(weights):
+MODEL_ID = "CohereLabs/cohere-transcribe-2.0"
+
+
+def load(weights, *, revision=None):
     import torch
     from .generation import MAX_NEW_TOKENS, checked_transcript, classify
 
-    model_id = "CohereLabs/cohere-transcribe-2.0"
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
-    processor = AutoProcessor.from_pretrained(model_id)
+    processor = AutoProcessor.from_pretrained(MODEL_ID, revision=revision)
     model = (
-        AutoModelForSpeechSeq2Seq.from_pretrained(model_id, dtype=torch.bfloat16)
+        AutoModelForSpeechSeq2Seq.from_pretrained(
+            MODEL_ID, revision=revision, dtype=torch.bfloat16
+        )
         .to("cuda")
         .eval()
     )
 
-    bias = {}
-    for term, weight in (weights or {}).items():
-        bias.update(prefixes(processor.tokenizer, [term], weight))
-
     def infer(x, *, boost=False, phrases=None):
-        nonlocal bias, weights
-        if phrases is not None and phrases != weights:
-            updated = {}
-            for term, weight in phrases.items():
-                updated.update(prefixes(processor.tokenizer, [term], weight))
-            bias, weights = updated, phrases
+        # Only model weights are shared. Never retain another request's terms.
+        bias = {}
+        if boost:
+            for term, weight in (
+                phrases if phrases is not None else weights or {}
+            ).items():
+                bias.update(prefixes(processor.tokenizer, [term], weight))
         options = dict(num_beams=5, sequence_bias=bias) if boost and bias else {}
 
         def generate(samples):

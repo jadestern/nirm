@@ -166,7 +166,7 @@ class DecoderTests(unittest.TestCase):
 
         started = Event()
 
-        def infer(x, **kw):
+        def infer(meta, samples, terms):
             if not started.is_set():
                 started.set()
                 raise Incomplete("token_limit")
