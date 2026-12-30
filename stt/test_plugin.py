@@ -47,7 +47,7 @@ class Contract(unittest.TestCase):
         self.frames(5, 1)
         self.frames(23, 0)
         self.s.request(dict(op="audio", data="AAA=", epoch=1))
-        self.s.complete(dict(kind="final", epoch=1, text="한글"))
+        self.s.complete(dict(self.events[-1], kind="final", text="한글"))
         self.s.complete(dict(kind="final", epoch=1, text="두 번"))
         self.assertEqual(
             [e["kind"] for e in self.events],
@@ -119,3 +119,39 @@ class Contract(unittest.TestCase):
         self.assertEqual(
             (self.s.vad.context_frames, self.s.vad.trailing_frames), (7, 5)
         )
+
+    def test_limit_counts_running_and_completed_but_unsent_jobs(self):
+        self.s.request(dict(op="start", epoch=2, source="pcm", mode="continuous"))
+        for _ in range(5):
+            self.frames(4, 1)
+            self.frames(23, 0)
+        ends = [x for x in self.events if x["kind"] == "endpoint"]
+        self.assertEqual([x["utterance"] for x in ends], [1, 2, 3, 4])
+        self.assertEqual(
+            self.events[-2:],
+            [
+                dict(kind="error", epoch=2, code="overload"),
+                dict(kind="stopped", epoch=2),
+            ],
+        )
+        self.s.complete(dict(ends[0], kind="final", text="늦은 결과"))
+        self.assertEqual(self.events[-1]["kind"], "stopped")
+
+    def test_no_endpoint_when_submit_fails(self):
+        self.d.submit.side_effect = lambda meta, *_: meta["kind"] == "preview"
+        self.frames(5, 1)
+        self.frames(23, 0)
+        self.assertNotIn("endpoint", [x["kind"] for x in self.events])
+        self.assertEqual(self.events[-2]["code"], "overload")
+
+    def test_return_credit_on_final(self):
+        self.s.request(dict(op="start", epoch=2, source="pcm", mode="continuous"))
+        for _ in range(4):
+            self.frames(5, 1)
+            self.frames(23, 0)
+        result = next(e for e in self.events if e["kind"] == "endpoint")
+        self.s.complete(dict(result, kind="final", text="좋아요"))
+        self.frames(5, 1)
+        self.frames(23, 0)
+        self.assertEqual(self.events[-1]["kind"], "endpoint")
+        self.assertEqual(self.events[-1]["utterance"], 5)

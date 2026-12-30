@@ -16,6 +16,7 @@ import numpy as np
 from .worker import Segmenter, load, start_microphone
 
 VERSION = 1
+MAX_OUTSTANDING = 4
 CONFIG = Path(__file__).resolve().parents[1] / "config/phrases.local.json"
 
 
@@ -46,7 +47,7 @@ class Decoder:
         with self.cv:
             if self.pending and self.pending[-1][0]["kind"] == "preview":
                 self.pending.pop()
-            if len(self.pending) >= 4:
+            if len(self.pending) >= MAX_OUTSTANDING:
                 return meta["kind"] == "preview"
             self.pending.append((meta, samples, terms))
             self.cv.notify()
@@ -96,6 +97,7 @@ class Session:
         self.epoch = 0
         self.buffer = bytearray()
         self.terms = {}
+        self.outstanding = deque()
 
     def close_audio(self):
         if self.mic is not None:
@@ -116,6 +118,8 @@ class Session:
         self.epoch = 0
         self.close_audio()
         self.decoder.clear()
+        self.terms = {}
+        self.outstanding.clear()
         if e:
             if code:
                 self.emit("error", epoch=e, code=code)
@@ -230,14 +234,22 @@ class Session:
                 reason = "silence" if quiet >= self.vad.silence else "limit"
                 if self.single:
                     self.close_audio()
-                self.emit("endpoint", **meta, end_reason=reason)
+                # Includes the running job and completed results still in the pipe.
+                if len(self.outstanding) >= MAX_OUTSTANDING:
+                    self.stop("overload")
+                    return
                 if self.single and reason == "limit":
+                    self.emit("endpoint", **meta, end_reason=reason)
                     self.stop("limit")
                     return
                 meta["end_reason"] = reason
+                self.outstanding.append(meta)
             if not self.decoder.submit(dict(meta, kind=kind), samples, self.terms):
                 self.stop("overload")
                 return
+            # Only this thread publishes results, after the decoder accepts the job.
+            if kind == "final":
+                self.emit("endpoint", **meta)
 
     def complete(self, result):
         if self.epoch != result["epoch"]:
@@ -245,7 +257,13 @@ class Session:
         if result["kind"] == "error":
             self.stop(result["code"])
             return
+        if not self.outstanding or any(
+            result.get(k) != v for k, v in self.outstanding[0].items()
+        ):
+            self.stop("inference")
+            return
         self.emit(**result)
+        self.outstanding.popleft()
         if self.single:
             self.stop()
 

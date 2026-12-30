@@ -18,3 +18,5 @@
 `test_ephemeral_hints`로 세션 간 어휘 분리와 크기 제한을 확인한다.
 
 짧은 단어용 single + hints는 발성 앞뒤 소리를 더 포함한다. 이때 사전 추론은 무음 12프레임부터 가능하다. `test_hinted_single_preserves_context`로 확인한다.
+
+연속 수음의 미확정 발화 제한은 디코더에서 꺼낸 작업과 전송 전 결과도 포함한다. `test_limit_counts_running_and_completed_but_unsent_jobs`와 `test_return_credit_on_final`로 4건 한도와 확정 후 재사용을 확인한다.
