@@ -41,7 +41,7 @@ Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`
 
 ## 검증 결과와 남은 확인
 
-1. Rust 단위 시험 10개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
+1. Rust 단위 시험 10개와 PCM 통합 시험 2개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
 2. 실제 Codex 입력창에 Fcitx5로 테스트 문구를 넣고 화면에서 확인했다. 당시 두 번째 테스트는 토글 스크립트와 고정 문구를 사용했다. 물리 단축키와 실제 음성의 통합 시험은 아니다. 실제 입력 시험 시 기존 초안 보존, Enter 금지.
 3. 격리된 Wayland에서 실시간 자막은 키보드와 포인터 입력 없이 표시됐다. 최근 3문장 검토 레이어를 클릭한 뒤 편집하고 Ctrl+S로 임시 사전에 저장했다. 실제 사용자 환경에서는 검토창을 닫은 다음 원래 앱에 연속 입력되는지 추가 확인한다.
 4. Codex에서 주변 문장을 제공하지 않아 앞서 전송한 텍스트를 안전하게 대조하기 어렵다. Fcitx5가 요청을 수락해도 앱의 실제 반영까지 보장하지 않는다. 한 앱이 여러 입력란에 같은 컨텍스트를 쓰면 포커스 이동을 놓칠 수 있다. 터미널과 개별 웹 편집기 호환성은 미확인이다.
@@ -53,7 +53,7 @@ Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`
 scripts/build-rust
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --release
+cargo test --locked --release -- --include-ignored
 /usr/bin/python -m unittest stt.test_tray stt.test_review
 .venv/bin/python -m unittest stt.test_worker stt.test_plugin stt.test_inference stt.test_standalone
 TRANSFORMERS_VERBOSITY=error .venv/bin/python stt/worker.py </dev/null
