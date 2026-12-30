@@ -117,7 +117,9 @@ class Session:
         self.terms = {}
         self.outstanding = deque()
 
-    def close_audio(self):
+    def end_capture(self, *, drain=False):
+        tail = b""
+
         if self.mic is not None:
             mic, self.mic = self.mic, None
             mic.terminate()
@@ -126,7 +128,15 @@ class Session:
             except subprocess.TimeoutExpired:
                 mic.kill()
                 mic.wait()
+            if drain:
+                # Read only the bounded pipe residue after capture has stopped.
+                os.set_blocking(mic.stdout.fileno(), False)
+                tail = mic.stdout.read(65537) or b""
             mic.stdout.close()
+        return tail
+
+    def close_audio(self):
+        self.end_capture()
         self.buffer.clear()
         self.source = None
         self.vad.reset()
@@ -177,6 +187,7 @@ class Session:
             self.stop()
             self.epoch = self.last = e
             self.source = source
+            self.from_mic = source == "mic"
             self.single = msg["mode"] == "single"
             self.vad.silence = delay
             # Keep additional acoustic context for short, hinted utterances.
@@ -211,7 +222,7 @@ class Session:
         else:
             raise ValueError
 
-    def feed(self, data):
+    def feed(self, data, *, padding=0):
         self.buffer.extend(data)
         while self.source and len(self.buffer) >= 1024:
             if self.index == 0 and not self.guard:
@@ -242,34 +253,48 @@ class Session:
                 continue
             kind, samples, quiet = res
             start = self.index - count * 512
-            meta = dict(
-                epoch=self.epoch,
-                utterance=self.seq,
-                start=start,
-                end=start + len(samples),
+            if padding and not self.buffer:
+                if kind == "preview":
+                    continue
+                samples = samples[: self.index - padding - start]
+            self.submit(
+                kind,
+                start,
+                samples,
+                "silence" if quiet >= self.vad.silence else "limit",
             )
-            if kind == "final":
-                reason = "silence" if quiet >= self.vad.silence else "limit"
-                if self.single:
-                    self.close_audio()
-                # Includes the running job and completed results still in the pipe.
-                if len(self.outstanding) >= MAX_OUTSTANDING:
-                    self.stop("overload")
-                    return
-                if self.single and reason == "limit":
-                    self.emit("endpoint", **meta, end_reason=reason)
-                    self.stop("limit")
-                    return
-                meta["end_reason"] = reason
-                self.outstanding.append(meta)
-            if not self.decoder.submit(
-                dict(meta, kind=kind, mic=self.mic is not None), samples, self.terms
-            ):
+
+    def submit(self, kind, start, samples, reason):
+        meta = dict(
+            epoch=self.epoch,
+            utterance=self.seq,
+            start=start,
+            end=start + len(samples),
+        )
+        if kind == "final":
+            if self.single:
+                self.close_audio()
+            # Includes the running job and completed results still in the pipe.
+            if len(self.outstanding) >= MAX_OUTSTANDING:
                 self.stop("overload")
                 return
-            # Only this thread publishes results, after the decoder accepts the job.
-            if kind == "final":
-                self.emit("endpoint", **meta)
+            if self.single and reason == "limit":
+                self.emit("endpoint", **meta, end_reason=reason)
+                self.stop("limit")
+                return
+            meta["end_reason"] = reason
+            self.outstanding.append(meta)
+        if not self.decoder.submit(
+            dict(meta, kind=kind, mic=self.from_mic), samples, self.terms
+        ):
+            self.stop("overload")
+            return
+        # Only this thread publishes results, after the decoder accepts the job.
+        if kind == "final":
+            self.emit("endpoint", **meta)
+
+    def timeout(self):
+        self.stop("no_pcm")
 
     def complete(self, result):
         if self.epoch != result["epoch"]:
@@ -288,8 +313,8 @@ class Session:
             self.stop()
 
 
-def serve(vad, decoder):
-    session = Session(vad, decoder)
+def serve(vad, decoder, session_type=Session):
+    session = session_type(vad, decoder)
     pending = bytearray()
     try:
         send("ready", version=VERSION, rate=16000)
@@ -337,7 +362,7 @@ def serve(vad, decoder):
                 and session.deadline
                 and time.monotonic() >= session.deadline
             ):
-                session.stop("no_pcm")
+                session.timeout()
     finally:
         try:
             session.stop()
@@ -345,11 +370,11 @@ def serve(vad, decoder):
             decoder.close()
 
 
-def main():
+def main(session_type=Session):
     os.environ["HF_HUB_OFFLINE"] = "1"
     vad = Segmenter()
     infer = connect()
-    serve(vad, Decoder(infer))
+    serve(vad, Decoder(infer), session_type)
 
 
 if __name__ == "__main__":
