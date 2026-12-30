@@ -142,11 +142,30 @@ _LATIN = re.compile(r"""([a-zA-Z][a-zA-Z0-9_+-]{1,29})([)’”'"]?""" + PARTICL
 _PUNCTUATION = ".,!?…:;()[]{}‘’“”'\""
 
 
+def _phrase_pair(left, right):
+    # Explicit candidates only. Do not guess where a Korean word ends
+    # and a particle begins when both spellings are Korean.
+    if left == right or not all(
+        2 <= len(term) <= 40
+        and re.fullmatch(
+            r"[가-힣A-Za-z][가-힣A-Za-z0-9_+-]*(?: [가-힣A-Za-z][가-힣A-Za-z0-9_+-]*){0,3}",
+            term,
+        )
+        for term in (left, right)
+    ):
+        return None
+    if not re.search("[가-힣]", left + right) or re.findall(r"\d+", left) != re.findall(
+        r"\d+", right
+    ):
+        return None
+    return left, right
+
+
 def _term_pair(left, right):
     # Use the Latin side to distinguish a Korean ending from part of the word.
     match = _LATIN.fullmatch(left) or _LATIN.fullmatch(right)
     if not match:
-        return None
+        return _phrase_pair(left, right)
     suffix = match[2]
     if not left.endswith(suffix) or not right.endswith(suffix):
         return None
@@ -196,9 +215,13 @@ def _line_pairs(before, after):
         spans = [
             (a, b, c, d)
             for op, a, b, c, d in SequenceMatcher(None, old, new).get_opcodes()
-            if op == "replace" and b - a == d - c
+            if op == "replace"
         ]
     for a, b, c, d in spans:
+        if b - a != d - c:
+            if pair := _phrase_pair(" ".join(old[a:b]), " ".join(new[c:d])):
+                yield pair
+            continue
         for left, right in zip(old[a:b], new[c:d]):
             if left == right:
                 continue

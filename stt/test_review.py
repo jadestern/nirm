@@ -476,7 +476,7 @@ class ReviewTests(unittest.TestCase):
             ("PTS와 PTS", "TTS와 STT"),
             ("PTS TTS", "TTS PTS"),
             ("PTS", "PTS TTS"),
-            ("이전 문장", "다른 문장"),
+            ("주문 100개", "주문 200개"),
             ("PTS [인식되지 않은 구간]", "TTS"),
             ("user@pts.com", "user@tts.com"),
             ("https://example/PTS", "https://example/TTS"),
@@ -933,3 +933,24 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(c.extent(0), 1)
         self.assertFalse(c.grab().isNull())
         c.hide()
+
+    def test_hangul_edits_and_spacing_require_explicit_registration(self):
+        from .formatting import SPELLING, corrections
+        from .review import Review
+
+        r = Review("현재 무선 디버킹?\n으로.", recent_count=2)
+        self.addCleanup(r.reject)
+        r.show()
+        r.editor.setPlainText("현재 무선 디버깅?\n으로.")
+        self.assertEqual(r.candidate, ("디버킹", "디버깅"))
+        self.assertFalse(r.learn.isVisible())
+        self.assertFalse(SPELLING.exists())
+        r.register.click()
+        self.assertEqual(SPELLING.read_text(), "디버킹 => 디버깅")
+        self.assertEqual(
+            corrections("현재 무선디버깅?", "현재 무선 디버깅?"),
+            [("무선디버깅", "무선 디버깅")],
+        )
+        self.assertEqual(
+            corrections("현재 무선 디버깅?", "현재 무선 디버깅?\n으로."), []
+        )
