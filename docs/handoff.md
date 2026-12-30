@@ -1,6 +1,6 @@
 # STT 세션 인수인계
 
-2026-12-30 · [jadestern/stt](https://github.com/jadestern/stt) · main · 구현 기준 `6be4e41`
+2026-12-31 · [jadestern/stt](https://github.com/jadestern/stt) · main · 검토창 표기 등록 및 문장 정리
 
 ## 다음 세션에서 먼저 할 일
 
@@ -22,7 +22,7 @@ pactl get-default-source
 
 - **Cmd + M**은 Linux Super + M이다. 현재 niri 바인딩은 nirm의 기존 호환 스크립트가 유휴 상태에서 `scripts/toggle-voice`로 넘긴다. Fish의 `stt`도 같은 Toggle을 호출한다. `stt tray`는 수음 없이 실행하고 `stt status`로 확인한다.
 - 첫 토글로 시작하고 잠시 쉬면 각 확정 구간을 Fcitx5로 한 번씩 입력한다. 무음 기준은 기본 736ms, 짧은 말 모드 224ms다. 두 번째 토글은 미확정 꼬리만 처리하고 전체 검토창을 표시한다. Enter를 보내지 않는다. 말하지 않고 끄면 알림 없이 대기한다.
-- 자동 입력에는 클립보드와 키 합성을 쓰지 않는다. 원래 입력창에서 고친 내용을 추적하지 않는다. 검토창에서 한 곳의 한글 발음을 영문 표기로 바꾸고 복사하면 기본으로 `config/spelling.local.txt`에 저장한다. 후보 체크를 풀면 제외된다. 수정본은 원래 앱에서 해당 범위를 선택해 직접 붙여넣는다.
+- 자동 입력에는 클립보드와 키 합성을 쓰지 않는다. 원래 입력창에서 고친 내용을 추적하지 않는다. 검토창 본문에서 단어를 고치면 표기 후보가 표시된다. 여러 후보는 선택할 수 있다. **사전에 등록**이나 Ctrl+S로 `config/spelling.local.txt`에 저장하고 남은 일치 항목에도 적용한다. 한글 발음 한 곳을 영문으로 바꾼 경우에는 기존 복사 시 자동 등록 옵션도 유지한다. **문장 정리**에서 목록, 반복·추임새, 사전 재적용을 선택한다. 수정본은 원래 앱에서 해당 범위를 선택해 직접 붙여넣는다.
 - 같은 발화의 “월요일 아니 화요일” 같은 요일·시각 정정은 전송 전에 적용한다. 구간을 넘어 앞말을 정정하면 이후 자동 입력을 중단하고 검토창에서 수정본을 제공한다. 이미 입력된 내용은 자동 삭제하지 않는다. 일반 문장 정정은 미지원이다.
 - 변경하지 않은 정상 검토창은 다음 토글로 닫고 새 녹음을 시작한다. 수정 중이거나 오류가 난 검토창은 내용을 보존한다. 트레이의 **초안 시작**은 검토 전용, **빠른 입력 시작**은 검토 없이 구간별 입력이다. 후자는 중지 시 미확정 발화를 버린다.
 
@@ -33,14 +33,14 @@ pactl get-default-source
 | `stt/tray.py` | Toggle과 세션 순서 검증, append_segment의 구간별 전송, show_review의 검토 처리 |
 | `stt/standalone.py`, `stt/plugin.py`, `stt/inference.py` | 단독 finish 처리, 공개 [stt/1 계약](plugin.md), 공유 CPU 추론. 플러그인은 직접 입력하지 않는다. |
 | `stt/input_method.py`, `fcitx5/stt.cpp` | 녹음 시작 시 Focus로 컨텍스트를 고정하고 Commit 시 다시 확인한다. 민감 입력, 조합 중, 포커스 변경, 불명확한 응답에서 재전송하지 않는다. |
-| `stt/review.py`, `stt/review_layer.cpp` | 검토창과 표기 저장. Wayland에서는 오른쪽 위 레이어를 사용한다. 라이브러리가 없으면 트레이의 검토창 열기를 사용한다. |
+| `stt/review.py`, `stt/review_style.py`, `stt/review_layer.cpp` | 검토창과 표기 저장. Wayland에서는 오른쪽 위 레이어를 사용한다. 라이브러리가 없으면 트레이의 검토창 열기를 사용한다. |
 | `stt/formatting.py` | 표기 사전, 정정 규칙, 목록 정리, 반복·추임새 제거 |
 
 Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`로 먼저 검증한다. 실제 적용은 `scripts/install-fcitx5` 후 사용자 Fcitx5 재시작이 필요하다. 검토창 모듈은 `scripts/build-review-layer`로 별도 빌드한다. 트레이에 로드된 코드는 재실행해야 바뀐다.
 
 ## 검증 결과와 남은 확인
 
-1. 자동 테스트 66개 통과. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
+1. 자동 테스트 72개 통과. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
 2. 실제 Codex 입력창에 Fcitx5로 테스트 문구를 넣고 화면에서 확인했다. 당시 두 번째 테스트는 토글 스크립트와 고정 문구를 사용했다. 물리 단축키와 실제 음성의 통합 시험은 아니다. 실제 입력 시험 시 기존 초안 보존, Enter 금지.
 3. niri의 focus-follows-mouse 때문에 on-demand만 설정하면 포커스를 빼앗는 경우가 있었다. 초기 모드를 none으로 바꾼 뒤 Codex 포커스 유지와 모의 클릭 시 on-demand 전환을 확인했다. **실제 첫 클릭만으로 검토창 편집이 되는지**, 닫은 뒤 원래 앱에서 연속 녹음되는지 확인이 필요하다.
 4. Codex에서 주변 문장을 제공하지 않아 앞서 전송한 텍스트를 안전하게 대조하기 어렵다. Fcitx5가 요청을 수락해도 앱의 실제 반영까지 보장하지 않는다. 한 앱이 여러 입력란에 같은 컨텍스트를 쓰면 포커스 이동을 놓칠 수 있다. 터미널과 개별 웹 편집기 호환성은 미확인이다.

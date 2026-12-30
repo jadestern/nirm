@@ -1,6 +1,7 @@
 """Deterministic, opt-in edits for local drafts only."""
 
 import re
+from difflib import SequenceMatcher
 from pathlib import Path
 
 SPELLING = Path(__file__).resolve().parents[1] / "config/spelling.local.txt"
@@ -31,14 +32,17 @@ def dictionary(source):
     return rules
 
 
+def term_pattern(terms):
+    alternatives = "|".join(map(re.escape, sorted(terms, key=len, reverse=True)))
+    return re.compile(
+        r"(?<![\w/@])(" + alternatives + r")(?=" + PARTICLE + r"(?![\w/@]))"
+    )
+
+
 def spelling(text, rules):
     if not rules:
         return text
-    alternatives = "|".join(map(re.escape, sorted(rules, key=len, reverse=True)))
-    match = re.compile(
-        r"(?<![\w/@])(" + alternatives + r")(?=" + PARTICLE + r"(?![\w/@]))"
-    )
-    return match.sub(lambda m: rules[m[1]], text)
+    return term_pattern(rules).sub(lambda m: rules[m[1]], text)
 
 
 ORDINALS = "첫째 둘째 셋째 넷째 다섯째 여섯째 일곱째 여덟째 아홉째 열째".split()
@@ -85,18 +89,22 @@ def clean_speech(text):
     return REPEATED.sub(r"\1", FILLER.sub("", text))
 
 
-def correction(before, after):
-    """Suggest only one reversible Korean-to-Latin term edit."""
+def _can_compare(before, after):
     if before == after or len(before) > 8192 or len(after) > 8192:
-        return None
-    if any(
-        marker in before
+        return False
+    return not any(
+        marker in before or marker in after
         for marker in (
             "구간부터 확인 필요]",
             "[24초 경계 확인]",
             "[인식되지 않은 구간]",
         )
-    ):
+    )
+
+
+def correction(before, after):
+    """Only this strict, single Korean-to-Latin edit may be learned on copy."""
+    if not _can_compare(before, after):
         return None
     old, new = before.split(), after.split()
     while old and new and old[-1] == new[-1]:
@@ -126,6 +134,64 @@ def correction(before, after):
     if spelling(before, {source: target}) != after:
         return None
     return source, target
+
+
+_LATIN = re.compile(r"""([a-zA-Z][a-zA-Z0-9_+-]{1,29})([)’”'"]?""" + PARTICLE + r")")
+_PUNCTUATION = ".,!?…:;()[]{}‘’“”'\""
+
+
+def _term_pair(left, right):
+    # Use the Latin side to distinguish a Korean ending from part of the word.
+    match = _LATIN.fullmatch(left) or _LATIN.fullmatch(right)
+    if not match:
+        return None
+    suffix = match[2]
+    if not left.endswith(suffix) or not right.endswith(suffix):
+        return None
+    source, target = left.removesuffix(suffix), right.removesuffix(suffix)
+    if not all(
+        re.fullmatch(r"[가-힣]{2,30}|[a-zA-Z][a-zA-Z0-9_+-]{1,29}", term)
+        for term in (source, target)
+    ):
+        return None
+    return source, target
+
+
+def corrections(before, after):
+    """Find distinct term replacements for explicit review, never infer insertions."""
+    if not _can_compare(before, after):
+        return []
+    single = correction(before, after)
+    if single:
+        return [single]
+    old, new = (
+        [word.strip(_PUNCTUATION) for word in text.split()] for text in (before, after)
+    )
+    pairs = {}
+    # Equal-length edits stay aligned even when a word occurs several times.
+    if len(old) == len(new):
+        spans = [(0, len(old), 0, len(new))]
+    else:
+        spans = [
+            (a, b, c, d)
+            for op, a, b, c, d in SequenceMatcher(None, old, new).get_opcodes()
+            if op == "replace" and b - a == d - c
+        ]
+    for a, b, c, d in spans:
+        for left, right in zip(old[a:b], new[c:d]):
+            if left == right:
+                continue
+            pair = _term_pair(left, right)
+            if pair:
+                source, target = pair
+                pairs[source] = target if pairs.get(source, target) == target else None
+    # Do not offer a chain or swap that would rewrite the user's own edits.
+    targets = set(pairs.values())
+    return [
+        (source, target)
+        for source, target in pairs.items()
+        if target and target not in pairs and source not in targets
+    ]
 
 
 # Only explicit restatements of the same kind. Leave ordinary negations alone.

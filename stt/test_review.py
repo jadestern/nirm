@@ -440,3 +440,155 @@ class ReviewTests(unittest.TestCase):
             ("코덱스 [24초 경계 확인]", "Codex [24초 경계 확인]"),
         ]:
             self.assertIsNone(correction(a, b))
+
+    def test_explicit_term_detection(self):
+        from .formatting import corrections
+
+        self.assertEqual(
+            corrections("회의에서 ‘PTS’를 확인.", "회의에서 ‘TTS’를 확인."),
+            [("PTS", "TTS")],
+        )
+        self.assertEqual(
+            corrections(
+                "이건 AA에 대한 설명. 도커를 켜고 gIT로.",
+                "이건 회의에 대한 설명. Docker를 켜고 Git로.",
+            ),
+            [("AA", "회의"), ("도커", "Docker"), ("gIT", "Git")],
+        )
+        self.assertEqual(
+            corrections("PTS로 읽고 PTS를 확인", "TTS로 읽고 PTS를 확인"),
+            [("PTS", "TTS")],
+        )
+        for old, new in [
+            ("PTS와 PTS", "TTS와 STT"),
+            ("PTS TTS", "TTS PTS"),
+            ("PTS", "PTS TTS"),
+            ("이전 문장", "다른 문장"),
+            ("PTS [인식되지 않은 구간]", "TTS"),
+            ("user@pts.com", "user@tts.com"),
+            ("https://example/PTS", "https://example/TTS"),
+            ("PTS", "x" * 31),
+        ]:
+            with self.subTest(old=old):
+                self.assertEqual(corrections(old, new), [])
+
+    @patch("stt.tray.commit_text")
+    def test_register_latin_in_place_and_reuse(self, commit):
+        from .formatting import SPELLING
+
+        raw = "🎤 PTS로 읽고 PTS를 확인. XPTS는 유지."
+        self.start_direct(raw)
+        self.dispatch(dict(kind="stopped"))
+        r = self.tray.review
+        self.assertFalse(r.register.isEnabled())
+        self.assertTrue(r.editor.find("P"))
+        QTest.keyClicks(r.editor, "T")
+        self.assertIn("PTS", r.pair.text())
+        self.assertIn("남은 1곳", r.pair.text())
+        selections = r.editor.extraSelections()
+        self.assertEqual(selections[0].cursor.selectedText(), "TTS")
+        self.assertFalse(r.learn.isVisible())
+        self.assertFalse(SPELLING.exists())
+        r.register.click()
+        expected = "🎤 TTS로 읽고 TTS를 확인. XPTS는 유지."
+        self.assertTrue(r.isVisible())
+        self.assertEqual(r.editor.toPlainText(), expected)
+        self.assertEqual(r.rules.toPlainText(), "PTS => TTS")
+        self.assertEqual(SPELLING.read_text(), "PTS => TTS")
+        self.assertFalse(r.register.isEnabled())
+        self.assertEqual(self.app.clipboard().text(), "기존")
+        commit.assert_called_once_with("ctx", raw)
+        r.editor.undo()
+        self.assertEqual(r.editor.toPlainText(), raw.replace("PTS", "TTS", 1))
+        self.assertFalse(r.register.isEnabled())
+        r.reset.click()
+        self.assertEqual(r.editor.toPlainText(), raw)
+        r.reject()
+        self.tray.idle()
+        self.start_direct(raw)
+        self.dispatch(dict(kind="stopped"))
+        commit.assert_called_with("ctx", expected)
+        self.assertEqual(self.tray.review.editor.toPlainText(), expected)
+
+    def test_register_selected_only_and_keep_exclusions_while_editing(self):
+        from .formatting import SPELLING
+        from .review import Review
+
+        r = Review("먼저 PTS로 읽고 도커 확인. PTS는 유지.")
+        self.addCleanup(r.reject)
+        r.show()
+        r.editor.setPlainText("먼저 TTS로 읽고 Docker 확인. PTS는 유지.")
+        self.assertEqual(r.choices.count(), 2)
+        r.choices.item(1).setCheckState(Qt.Unchecked)
+        r.choices.item(0).setCheckState(Qt.Unchecked)
+        self.assertFalse(r.register.isEnabled())
+        r.choices.item(0).setCheckState(Qt.Checked)
+        r.editor.insertPlainText("오늘 ")
+        self.assertEqual(r.choices.item(1).checkState(), Qt.Unchecked)
+        r.register.click()
+        self.assertEqual(SPELLING.read_text(), "PTS => TTS")
+        self.assertEqual(
+            r.editor.toPlainText(), "오늘 먼저 TTS로 읽고 Docker 확인. TTS는 유지."
+        )
+        r.editor.appendPlainText("추가")
+        self.assertFalse(r.register.isEnabled())
+
+    def test_latin_copy_does_not_register_and_conflicts_preserve_edits(self):
+        from .formatting import SPELLING
+        from .review import Review
+
+        r = Review("PTS로 읽기")
+        r.show()
+        r.editor.setPlainText("TTS로 읽기")
+        r.copy.click()
+        self.assertFalse(SPELLING.exists())
+        r = Review("PTS로 읽기")
+        self.addCleanup(r.reject)
+        r.show()
+        r.editor.setPlainText("TTS로 읽기")
+        r.rules.setPlainText("도커 => Docker")
+        self.assertFalse(r.register.isEnabled())
+        r.rules.clear()
+        self.assertTrue(r.register.isEnabled())
+        SPELLING.write_text("오류 => error")
+        r.register.click()
+        self.assertIn("외부", r.feedback.text())
+        self.assertEqual(SPELLING.read_text(), "오류 => error")
+        self.assertEqual(r.editor.toPlainText(), "TTS로 읽기")
+        self.assertTrue(r.isVisible())
+
+    def test_register_shortcut_and_followup_edit(self):
+        from .formatting import SPELLING
+        from .review import Review
+
+        r = Review("PTS로 도커 확인")
+        self.addCleanup(r.reject)
+        r.show()
+        r.activateWindow()
+        self.app.processEvents()
+        r.editor.setPlainText("TTS로 도커 확인")
+        QTest.keyClick(r.editor, Qt.Key_S, Qt.ControlModifier)
+        QTest.qWait(150)  # QPushButton shortcuts animate before releasing.
+        self.assertEqual(SPELLING.read_text(), "PTS => TTS")
+        r.editor.setPlainText("TTS로 Docker 확인")
+        r.register.click()
+        self.assertEqual(SPELLING.read_text(), "PTS => TTS\n도커 => Docker")
+        self.assertFalse(r.learn.isVisible())
+        self.assertEqual(self.app.clipboard().text(), "기존")
+
+    def test_cleanup_and_dictionary_disclosures_preserve_text(self):
+        from .review import Review
+
+        r = Review("첫째 음 확인 둘째 실행")
+        self.addCleanup(r.reject)
+        r.show()
+        self.assertFalse(r.number.isVisible())
+        r.tools.click()
+        self.assertTrue(r.number.isVisible())
+        self.assertTrue(r.clean.isVisible())
+        self.assertTrue(r.apply_rules.isVisible())
+        r.edit_rules.click()
+        self.assertTrue(r.rules.isVisible())
+        self.assertFalse(r.number.isVisible())
+        self.assertEqual(r.editor.toPlainText(), r.original)
+        self.assertEqual(self.app.clipboard().text(), "기존")
