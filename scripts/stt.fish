@@ -1,4 +1,4 @@
-function stt --description 'Nano 받아쓰기 시작 및 입력 후 검토'
+function stt --description 'Nano 받아쓰기 시작 및 종료'
     set -l root "$HOME/dev/playground/stt"
     if set -q STT_ROOT
         set root "$STT_ROOT"
@@ -33,10 +33,10 @@ function stt --description 'Nano 받아쓰기 시작 및 입력 후 검토'
                 echo 'stt 실행 안 됨'
             end
         case help -h --help
-            echo 'stt          녹음 시작 / 입력 후 검토'
+            echo 'stt          녹음 시작 / 종료 (검토는 트레이 우클릭)'
             echo 'stt tray     마이크를 끈 채 트레이 실행'
             echo 'stt status   현재 상태'
-            echo 'stt cancel   녹음 또는 검토 취소 (입력한 내용은 유지)'
+            echo 'stt cancel   녹음과 검토 취소, 최근 받아쓰기 기록 삭제'
         case '*'
             echo 'stt help 로 사용법을 확인하세요.' >&2
             return 2

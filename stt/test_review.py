@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QProcess, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication
 
 from .tray import VoiceTray
@@ -278,6 +279,7 @@ class ReviewTests(unittest.TestCase):
 
         self.start_direct("오늘 도커 컴포즈로 실행")
         self.dispatch(dict(kind="stopped"))
+        self.tray.open_review.trigger()
         review = self.tray.review
         commit.assert_called_once_with("ctx", review.editor.toPlainText())
         self.assertTrue(review.testAttribute(Qt.WA_ShowWithoutActivating))
@@ -295,6 +297,7 @@ class ReviewTests(unittest.TestCase):
         self.start_direct("오늘 도커 컴포즈로 실행")
         self.dispatch(dict(kind="stopped"))
         commit.assert_called_with("ctx", "오늘 Docker Compose로 실행")
+        self.tray.open_review.trigger()
         self.assertTrue(self.tray.review.can_replace())
         self.tray.toggle()
         self.assertIsNone(self.tray.review)
@@ -313,8 +316,9 @@ class ReviewTests(unittest.TestCase):
         commit.assert_called_with("ctx", " 오후 네 시에 봐요.")
         self.dispatch(dict(kind="stopped"))
         self.assertEqual(commit.call_count, 2)
+        self.tray.open_review.trigger()
         self.assertEqual(
-            self.tray.review.editor.toPlainText(), "회의는 화요일에 오후 네 시에 봐요."
+            self.tray.review.editor.toPlainText(), "회의는 화요일에\n오후 네 시에 봐요."
         )
 
     @patch("stt.tray.commit_text")
@@ -327,8 +331,10 @@ class ReviewTests(unittest.TestCase):
         self.tray.toggle()
         self.dispatch(dict(kind="stopped"))
         commit.assert_called_once_with("ctx", "회의는 월요일.")
+        self.assertIsNone(self.tray.review)
+        self.tray.open_review.trigger()
         self.assertEqual(
-            self.tray.review.editor.toPlainText(), "회의는 화요일에 볼까요?"
+            self.tray.review.editor.toPlainText(), "회의는 화요일에\n볼까요?"
         )
         self.assertFalse(self.tray.review.can_replace())
 
@@ -344,7 +350,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(restate(text), text)
 
     @patch("stt.tray.commit_text")
-    def test_unsafe_direct_results_only_open_review(self, commit):
+    def test_unsafe_direct_results_wait_for_menu(self, commit):
         for reason in ("missing", "limit", "timeout", "empty"):
             self.tray.idle()
             self.tray.toggle()
@@ -357,6 +363,8 @@ class ReviewTests(unittest.TestCase):
             else:
                 self.tray.toggle()
             self.dispatch(dict(kind="error" if reason == "missing" else "stopped"))
+            self.assertIsNone(self.tray.review)
+            self.tray.open_review.trigger()
             self.assertTrue(self.tray.review.isVisible())
             self.assertFalse(self.tray.review.can_replace())
             self.tray.review.reject()
@@ -366,8 +374,12 @@ class ReviewTests(unittest.TestCase):
     @patch("stt.tray.commit_text", side_effect=OSError)
     def test_failed_commit_keeps_review(self, commit):
         self.start_direct()
-        self.dispatch(dict(kind="stopped"))
+        with patch.object(self.tray, "showMessage") as notify:
+            self.dispatch(dict(kind="stopped"))
+            notify.assert_called_once()
         commit.assert_called_once()
+        self.assertIsNone(self.tray.review)
+        self.tray.open_review.trigger()
         self.assertTrue(self.tray.review.isVisible())
         self.assertFalse(self.tray.review.can_replace())
         self.assertIn("실패", self.tray.review.heading.text())
@@ -390,11 +402,11 @@ class ReviewTests(unittest.TestCase):
         review = self.tray.review
         self.assertTrue(review.testAttribute(Qt.WA_ShowWithoutActivating))
         self.assertFalse(review.isVisible())
-        self.assertTrue(self.tray.open_review.isVisible())
+        self.assertTrue(self.tray.open_review.isEnabled())
         self.tray.open_review.trigger()
         self.assertTrue(review.isVisible())
         review.reject()
-        self.assertFalse(self.tray.open_review.isVisible())
+        self.assertFalse(self.tray.open_review.isEnabled())
 
     def test_draft_learns_on_copy_by_default(self):
         from .review import Review
@@ -476,11 +488,13 @@ class ReviewTests(unittest.TestCase):
     def test_register_latin_in_place_and_reuse(self, commit):
         from .formatting import SPELLING
 
-        raw = "🎤 PTS로 읽고 PTS를 확인. XPTS는 유지."
+        raw = "🎤 PTS로 읽고 PTS를 확인, XPTS는 유지."
         self.start_direct(raw)
         self.dispatch(dict(kind="stopped"))
+        self.tray.open_review.trigger()
         r = self.tray.review
         self.assertFalse(r.register.isEnabled())
+        r.editor.moveCursor(QTextCursor.Start)
         self.assertTrue(r.editor.find("P"))
         QTest.keyClicks(r.editor, "T")
         self.assertIn("PTS", r.pair.text())
@@ -490,7 +504,7 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(r.learn.isVisible())
         self.assertFalse(SPELLING.exists())
         r.register.click()
-        expected = "🎤 TTS로 읽고 TTS를 확인. XPTS는 유지."
+        expected = "🎤 TTS로 읽고 TTS를 확인, XPTS는 유지."
         self.assertTrue(r.isVisible())
         self.assertEqual(r.editor.toPlainText(), expected)
         self.assertEqual(r.rules.toPlainText(), "PTS => TTS")
@@ -507,6 +521,7 @@ class ReviewTests(unittest.TestCase):
         self.tray.idle()
         self.start_direct(raw)
         self.dispatch(dict(kind="stopped"))
+        self.tray.open_review.trigger()
         commit.assert_called_with("ctx", expected)
         self.assertEqual(self.tray.review.editor.toPlainText(), expected)
 
@@ -592,3 +607,123 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(r.number.isVisible())
         self.assertEqual(r.editor.toPlainText(), r.original)
         self.assertEqual(self.app.clipboard().text(), "기존")
+
+    @patch("stt.tray.commit_text")
+    def test_recent_ten_sentences_across_toggles_only_open_from_menu(self, commit):
+        self.tray.stop_dictation()
+        with (
+            patch.object(self.tray, "showMessage") as notify,
+            patch("stt.tray.Review") as dialog,
+        ):
+            for i in range(6):
+                self.tray.toggle()
+                self.assertFalse(self.tray.open_review.isEnabled())
+                self.utterance(text=f"문장 {2 * i}. 문장 {2 * i + 1}.")
+                self.tray.toggle()
+                self.dispatch(dict(kind="stopped"))
+                self.assertIsNone(self.tray.review)
+                self.assertTrue(self.tray.open_review.isEnabled())
+                self.assertTrue(self.tray.switch.isEnabled())
+                self.assertIn("마이크 꺼짐", self.tray.toolTip())
+            self.tray.toggle()
+            self.tray.toggle()
+            self.dispatch(dict(kind="stopped"))
+            notify.assert_not_called()
+            dialog.assert_not_called()
+        self.assertEqual(commit.call_count, 6)
+        self.assertIn("10/10", self.tray.open_review.text())
+        self.tray.open_review.trigger()
+        expected = "\n".join(f"문장 {i}." for i in range(2, 12))
+        self.assertEqual(self.tray.review.editor.toPlainText(), expected)
+        self.tray.review.copy.click()
+        self.assertEqual(self.app.clipboard().text(), expected)
+        self.assertEqual(commit.call_count, 6)
+        self.tray.open_review.trigger()
+        self.assertEqual(self.tray.review.editor.toPlainText(), expected)
+        self.tray.review.reject()
+        self.tray.clear_review.trigger()
+        self.assertFalse(self.tray.open_review.isEnabled())
+        self.assertFalse(self.tray.recent)
+
+    @patch("stt.tray.commit_text")
+    def test_history_batch_register_and_reload(self, commit):
+        from .formatting import SPELLING
+
+        self.tray.stop_dictation()
+        for text in ("PTS로 읽어 줘.", "도커 컴포즈로 실행.", "PTS로 완료."):
+            self.tray.toggle()
+            self.utterance(text=text)
+            self.tray.toggle()
+            self.dispatch(dict(kind="stopped"))
+        self.tray.open_review.trigger()
+        r = self.tray.review
+        r.editor.setPlainText("TTS로 읽어 줘.\nDocker Compose로 실행.\nPTS로 완료.")
+        self.assertEqual(r.choices.count(), 2)
+        r.register.click()
+        self.assertEqual(
+            SPELLING.read_text(), "PTS => TTS\n도커 컴포즈 => Docker Compose"
+        )
+        expected = "TTS로 읽어 줘.\nDocker Compose로 실행.\nTTS로 완료."
+        self.assertEqual(r.editor.toPlainText(), expected)
+        r.reject()
+        self.tray.open_review.trigger()
+        self.assertEqual(self.tray.review.editor.toPlainText(), expected)
+        self.assertEqual(commit.call_count, 3)
+        self.assertEqual(self.app.clipboard().text(), "기존")
+
+    @patch("stt.tray.commit_text")
+    @patch("stt.tray.monotonic")
+    def test_history_expires_individually_and_clears_on_lock(self, now, commit):
+        from .tray import Privacy
+
+        self.tray.stop_dictation()
+        for t in (1, 100):
+            now.return_value = t
+            self.tray.toggle()
+            self.utterance(text=f"{t}번")
+            self.tray.toggle()
+            self.dispatch(dict(kind="stopped"))
+        now.return_value = 601
+        self.tray.review_expiry.timeout.emit()
+        self.assertIn("1/10", self.tray.open_review.text())
+        self.tray.open_review.trigger()
+        self.assertEqual(self.tray.review.original, "100번")
+        Privacy(self.tray).locked()
+        self.assertIsNone(self.tray.review)
+        self.assertFalse(self.tray.recent)
+        self.assertFalse(self.tray.review_expiry.isActive())
+        self.assertFalse(self.tray.open_review.isEnabled())
+
+    @patch("stt.tray.commit_text")
+    @patch("stt.review.Review.show_passively", return_value=False)
+    def test_manual_history_without_layer_opens_with_one_click(self, layer, commit):
+        self.start_direct("한 문장")
+        self.dispatch(dict(kind="stopped"))
+        layer.assert_not_called()
+        self.tray.open_review.trigger()
+        self.assertTrue(self.tray.review.isVisible())
+        self.assertFalse(self.tray.open_review.isEnabled())
+
+    @patch("stt.tray.commit_text")
+    def test_history_keeps_good_rows_editable_after_partial_or_cancelled_input(
+        self, commit
+    ):
+        from .formatting import SPELLING
+
+        self.start_direct("PTS로 읽기.")
+        self.dispatch(dict(kind="stopped"))
+        self.tray.toggle()
+        self.utterance("limit", "PTS로 확인.")
+        self.tray.toggle()
+        self.dispatch(dict(kind="stopped"))
+        self.tray.toggle()
+        self.tray.quick_or_cancel()
+        self.tray.open_review.trigger()
+        r = self.tray.review
+        self.assertEqual(r.original, "PTS로 읽기.\nPTS로 확인. [24초 경계 확인]")
+        r.editor.setPlainText(r.original.replace("PTS", "TTS", 1))
+        r.register.click()
+        self.assertEqual(SPELLING.read_text(), "PTS => TTS")
+        self.assertEqual(
+            r.editor.toPlainText(), "TTS로 읽기.\nPTS로 확인. [24초 경계 확인]"
+        )

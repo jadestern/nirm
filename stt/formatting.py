@@ -89,11 +89,9 @@ def clean_speech(text):
     return REPEATED.sub(r"\1", FILLER.sub("", text))
 
 
-def _can_compare(before, after):
-    if before == after or len(before) > 8192 or len(after) > 8192:
-        return False
-    return not any(
-        marker in before or marker in after
+def has_warning(text):
+    return any(
+        marker in text
         for marker in (
             "구간부터 확인 필요]",
             "[24초 경계 확인]",
@@ -102,9 +100,13 @@ def _can_compare(before, after):
     )
 
 
+def _can_compare(before, after):
+    return before != after and max(len(before), len(after)) <= 8192
+
+
 def correction(before, after):
     """Only this strict, single Korean-to-Latin edit may be learned on copy."""
-    if not _can_compare(before, after):
+    if not _can_compare(before, after) or has_warning(before) or has_warning(after):
         return None
     old, new = before.split(), after.split()
     while old and new and old[-1] == new[-1]:
@@ -161,13 +163,32 @@ def corrections(before, after):
     """Find distinct term replacements for explicit review, never infer insertions."""
     if not _can_compare(before, after):
         return []
+    previous, current = before.split("\n"), after.split("\n")
+    if len(previous) != len(current):
+        previous, current = [before], [after]
+    pairs = {}
+    for old_line, new_line in zip(previous, current):
+        if old_line == new_line or has_warning(old_line) or has_warning(new_line):
+            continue
+        for source, target in _line_pairs(old_line, new_line):
+            pairs[source] = target if pairs.get(source, target) == target else None
+    # Do not offer a chain or swap that would rewrite the user's own edits.
+    targets = set(pairs.values())
+    return [
+        (source, target)
+        for source, target in pairs.items()
+        if target and target not in pairs and source not in targets
+    ]
+
+
+def _line_pairs(before, after):
     single = correction(before, after)
     if single:
-        return [single]
+        yield single
+        return
     old, new = (
         [word.strip(_PUNCTUATION) for word in text.split()] for text in (before, after)
     )
-    pairs = {}
     # Equal-length edits stay aligned even when a word occurs several times.
     if len(old) == len(new):
         spans = [(0, len(old), 0, len(new))]
@@ -183,15 +204,7 @@ def corrections(before, after):
                 continue
             pair = _term_pair(left, right)
             if pair:
-                source, target = pair
-                pairs[source] = target if pairs.get(source, target) == target else None
-    # Do not offer a chain or swap that would rewrite the user's own edits.
-    targets = set(pairs.values())
-    return [
-        (source, target)
-        for source, target in pairs.items()
-        if target and target not in pairs and source not in targets
-    ]
+                yield pair
 
 
 # Only explicit restatements of the same kind. Leave ordinary negations alone.

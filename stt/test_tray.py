@@ -55,7 +55,8 @@ class DictationTests(unittest.TestCase):
         tray.worker.readLine.side_effect = [json.dumps(e).encode() for e in events]
         VoiceTray.receive(tray)
         tray.deliver.assert_called_once_with(final)
-        tray.stop_dictation.assert_called_once()
+        tray.cancel_recording.assert_called_once()
+        tray.stop_dictation.assert_not_called()
 
     def test_bad_metadata_never_delivered(self):
         from stt.tray import TranscriptOrder

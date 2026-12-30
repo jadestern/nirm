@@ -3,8 +3,10 @@
 from collections import deque
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import sys
+from time import monotonic
 import unicodedata
 
 from PySide6.QtCore import (
@@ -193,6 +195,9 @@ class VoiceTray(QSystemTrayIcon):
         self.epoch = self.serial = 0
         self.order = self.lines = self.review = None
         self.finishing = False
+        self.recent = deque(maxlen=10)
+        self.review_expiry = QTimer(self, singleShot=True)
+        self.review_expiry.timeout.connect(self.refresh_history)
         self.warning = QTimer(self, singleShot=True)
         self.warning.timeout.connect(
             lambda: self.showMessage(APP_NAME, "30초 뒤 초안을 마무리합니다.")
@@ -203,8 +208,12 @@ class VoiceTray(QSystemTrayIcon):
         self.loading = True
         self.start_listening = "--listen" in sys.argv
         self.menu = QMenu()
-        self.open_review = self.menu.addAction("검토창 열기", self.show_pending)
-        self.open_review.setVisible(False)
+        self.open_review = self.menu.addAction("최근 받아쓰기 검토", self.show_pending)
+        self.clear_review = self.menu.addAction(
+            "최근 받아쓰기 지우기", self.clear_history
+        )
+        self.refresh_history()
+        self.menu.addSeparator()
         self.draft_action = self.menu.addAction("초안 시작", self.toggle_draft)
         self.draft_action.setEnabled(False)
         self.switch = self.menu.addAction("준비 중…", self.quick_or_cancel)
@@ -282,9 +291,13 @@ class VoiceTray(QSystemTrayIcon):
         )
 
     def stop_dictation(self):
+        self.clear_history()
         self.start_listening = False
         if self.review is not None:
             self.review.reject()
+        self.cancel_recording()
+
+    def cancel_recording(self):
         if self.epoch:
             self.write(op="stop")
             self.sent = []
@@ -302,7 +315,7 @@ class VoiceTray(QSystemTrayIcon):
         if self.review is not None:
             self.showMessage(APP_NAME, "검토창에서 수정본을 복사하거나 닫아 주세요.")
         elif self.epoch and self.lines is None:
-            self.stop_dictation()
+            self.cancel_recording()
         elif self.epoch:
             self.finish_draft()
         elif self.draft_action.isEnabled():
@@ -312,7 +325,7 @@ class VoiceTray(QSystemTrayIcon):
         if not self.switch.isEnabled():
             return
         if self.epoch:
-            self.stop_dictation()
+            self.cancel_recording()
         else:
             self.begin(draft=False)
 
@@ -362,7 +375,13 @@ class VoiceTray(QSystemTrayIcon):
             silence=7 if self.fast.isChecked() else 23,
             glossary=self.boost.isChecked(),
         )
-        for action in (self.boost, self.register, self.fast):
+        for action in (
+            self.boost,
+            self.register,
+            self.fast,
+            self.open_review,
+            self.clear_review,
+        ):
             action.setEnabled(False)
         self.draft_action.setEnabled(draft and not direct)
         if draft:
@@ -378,6 +397,7 @@ class VoiceTray(QSystemTrayIcon):
         self.finishing = False
         self.limit.stop()
         self.warning.stop()
+        self.refresh_history()
         self.switch.setText("빠른 입력 시작")
         self.draft_action.setText("초안 시작")
         for action in (
@@ -393,7 +413,7 @@ class VoiceTray(QSystemTrayIcon):
     def show_review(self, *, missing=False):
         lines = self.lines
         if missing and lines:
-            lines.append(f"[{len(lines) + 1}번째 구간부터 확인 필요]")
+            lines[-1] += f" [{len(lines) + 1}번째 구간부터 확인 필요]"
         if missing and self.worker.state() == QProcess.Running:
             self.write(op="stop")
         self.idle()
@@ -401,42 +421,83 @@ class VoiceTray(QSystemTrayIcon):
             if missing:
                 self.showMessage(APP_NAME, "인식을 중단했습니다.")
             return
-        original = " ".join(lines)
-        self.review = Review(original)
-        if self.direct:
-            if self.blocked or missing:
-                self.review.heading.setText(
-                    self.blocked
-                    or "일부 구간이 누락되었습니다. 이미 입력한 내용을 확인하세요."
-                )
-            elif self.sent:
-                self.review.mark_committed()
-                if self.review.editor.toPlainText() != " ".join(self.sent):
-                    self.review.heading.setText(
-                        "입력 후 정정된 부분이 있습니다. 수정본을 복사해 원래 문장을 교체하세요."
-                    )
+        if not self.direct:
+            self.open_transcript(" ".join(lines))
+            return
+
+        warning = self.blocked
+        if missing and not warning:
+            warning = "일부 구간이 누락되었습니다. 이미 입력한 내용을 확인하세요."
+        if not warning and formatting.spelling(" ".join(lines), self.rules) != " ".join(
+            self.sent
+        ):
+            warning = "입력 후 정정된 부분이 있습니다. 원래 문장과 비교하세요."
         self.sent = []
+        # Keep original text so review can reapply the latest local dictionary.
+        expires = monotonic() + 600
+        for line in lines:
+            for sentence in re.split(r"(?<=[.!?。！？])\s+(?!\[)", line):
+                self.recent.append((expires, sentence, warning))
+        self.refresh_history()
+        if warning:
+            self.showMessage(
+                APP_NAME, "입력 내용을 확인하세요. 트레이 → 최근 받아쓰기 검토"
+            )
+
+    def clear_history(self):
+        self.recent.clear()
+        self.refresh_history()
+
+    def refresh_history(self):
+        now = monotonic()
+        while self.recent and self.recent[0][0] <= now:
+            self.recent.popleft()
+        self.review_expiry.stop()
+        if self.recent:
+            self.review_expiry.start(max(1, round((self.recent[0][0] - now) * 1000)))
+        enabled = bool(self.recent) and not self.epoch and self.review is None
+        self.clear_review.setEnabled(enabled)
+        if self.review is None:
+            self.open_review.setText(f"최근 받아쓰기 검토 ({len(self.recent)}/10)")
+            self.open_review.setEnabled(enabled)
+
+    def show_pending(self):
+        if self.epoch:
+            return
+        if self.review is not None:
+            self.review.show()
+            self.open_review.setEnabled(False)
+            return
+        self.refresh_history()
+        if self.recent:
+            text = "\n".join(line for _, line, _ in self.recent)
+            warning = next((w for _, _, w in reversed(self.recent) if w), "")
+            self.open_transcript(text, recent=True, warning=warning)
+
+    def open_transcript(self, original, *, recent=False, warning=""):
+        self.review = Review(
+            original, recent_count=len(self.recent) if recent else 0, warning=warning
+        )
         self.review.finished.connect(self.review_closed)
         self.switch.setEnabled(False)
         self.draft_action.setEnabled(False)
-        self.status(
-            "입력 후 검토 중" if self.review.committed is not None else "초안 검토 중",
-            "#f9bd53",
-            True,
-        )
+        self.open_review.setEnabled(False)
+        self.clear_review.setEnabled(False)
+        self.status("받아쓰기 검토 중" if recent else "초안 검토 중", "#f9bd53", True)
         if not self.review.show_passively():
-            self.open_review.setVisible(True)
-            self.showMessage(APP_NAME, "트레이 메뉴에서 검토창을 열 수 있습니다.")
-
-    def show_pending(self):
-        if self.review is not None:
-            self.review.show()
+            if recent:
+                self.review.show()
+            else:
+                self.open_review.setText("검토창 열기")
+                self.open_review.setEnabled(True)
+                self.showMessage(APP_NAME, "트레이 메뉴에서 검토창을 열 수 있습니다.")
 
     def review_closed(self):
-        self.open_review.setVisible(False)
         self.review = None
         if not self.closing and self.worker.state() == QProcess.Running:
             self.idle()
+        else:
+            self.refresh_history()
 
     def on_listening(self):
         if self.lines is None:
@@ -495,7 +556,7 @@ class VoiceTray(QSystemTrayIcon):
                 if self.lines is not None:
                     self.show_review(missing=True)
                 else:
-                    self.stop_dictation()
+                    self.cancel_recording()
                     self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
 
     def append_segment(self, event):

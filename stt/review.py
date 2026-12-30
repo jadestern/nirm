@@ -25,12 +25,13 @@ from .review_style import style_review
 
 
 class Review(QDialog):
-    def __init__(self, original):
+    def __init__(self, original, *, recent_count=0, warning=""):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle("stt · 초안 검토")
         self.resize(680, 480)
+        self.recent_count = recent_count
         self.original = self.baseline = original
         self.committed = self.candidate = None
         self.saved = ""
@@ -164,6 +165,8 @@ class Review(QDialog):
         self.editor.textChanged.connect(self.edited)
         self.rules.textChanged.connect(self.edited)
         self.preview_correction()
+        if recent_count:
+            self.mark_history(recent_count, warning)
         self.editor.setFocus()
 
     def message(self, text):
@@ -186,15 +189,19 @@ class Review(QDialog):
         self.show()
         return True
 
-    def mark_committed(self):
-        self.committed = self.editor.toPlainText()
-        self.title.setText("받아쓰기 검토")
-        self.setWindowTitle("stt · 입력 후 검토")
+    def mark_history(self, count, warning):
+        if not warning:
+            self.committed = self.editor.toPlainText()
+        self.setWindowTitle("stt · 최근 받아쓰기")
+        self.title.setText(f"최근 받아쓰기  {count}문장")
         self.heading.setText(
-            "입력을 요청했습니다. 수정본은 복사한 뒤 원래 문장을 선택해 붙여넣으세요."
+            warning
+            or "최근 10분 동안 받아쓴 문장입니다. 여러 줄을 고친 뒤 표기를 한 번에 등록하세요."
         )
         self.discard.setText("닫기")
-        self.copy.setText("수정본 복사 후 닫기")
+        self.copy.setText("전체 복사 후 닫기")
+        self.resize(self.width(), 480 + min(count - 1, 6) * 18)
+        self.editor.moveCursor(QTextCursor.End)
 
     def can_replace(self):
         return (
@@ -385,10 +392,16 @@ class Review(QDialog):
 
     def transform(self, operation, label, initial=False):
         text = self.editor.toPlainText()
-        if "구간부터 확인 필요]" in text or "[24초 경계 확인]" in text:
+        if self.recent_count:
+            result = "\n".join(
+                line if formatting.has_warning(line) else operation(line)
+                for line in text.split("\n")
+            )
+        elif formatting.has_warning(text):
             self.message("누락 또는 경계 표시가 있는 초안은 먼저 직접 확인하세요.")
             return
-        result = operation(text)
+        else:
+            result = operation(text)
         if text == result:
             if not initial:
                 self.message(f"{label} · 바뀐 내용이 없습니다.")
