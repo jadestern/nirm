@@ -1,6 +1,7 @@
 //! Native multiline review, with an explicit selection for every dictionary edit.
 use crate::learning::{Learning, Line};
 use crate::text::{self, Pair, SPELL, TERMS};
+use crate::usage::{self, Key};
 use anyhow::{Result, ensure};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
@@ -20,7 +21,7 @@ pub struct Guard {
 pub struct Sheet {
     pub handle: WindowHandle<Root>,
     pub guard: Rc<Guard>,
-    pub shortcuts: bool,
+    pub status: &'static str,
 }
 impl Sheet {
     pub fn close(&self, cx: &mut AsyncApp) {
@@ -41,7 +42,11 @@ impl Sheet {
             cx,
             size,
             lines.is_empty() || warning,
-            false,
+            if term {
+                "용어 등록 중"
+            } else {
+                "받아쓰기 검토 중"
+            },
             move |guard, w, cx| Review::new(original, lines, warning, term, guard, w, cx),
         )
         .await
@@ -50,7 +55,7 @@ impl Sheet {
         cx: &mut AsyncApp,
         size: Size<Pixels>,
         dirty: bool,
-        shortcuts: bool,
+        status: &'static str,
         build: impl FnOnce(Rc<Guard>, &mut Window, &mut Context<T>) -> T + 'static,
     ) -> Result<Self> {
         let guard = Rc::new(Guard {
@@ -91,7 +96,7 @@ impl Sheet {
         Ok(Self {
             handle,
             guard,
-            shortcuts,
+            status,
         })
     }
 }
@@ -111,6 +116,7 @@ struct Review {
     tools: bool,
     learn: bool,
     learning: Learning,
+    observed: HashSet<Key>,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -204,6 +210,7 @@ impl Review {
             tools: false,
             learn: false,
             learning: Learning::new(lines),
+            observed: HashSet::new(),
         };
         view.detect(cx);
         view
@@ -215,6 +222,11 @@ impl Review {
         !self.ignored.contains(pair)
             && self.saved == self.dictionary.read(cx).value().as_ref()
             && text::copy_candidate(&self.baseline, &self.edit.read(cx).value(), pair)
+    }
+    fn observe(&mut self, k: Key) {
+        if self.observed.insert(k) {
+            usage::hit(k)
+        }
     }
     fn detect(&mut self, cx: &App) {
         let rules = text::rules(&self.saved).unwrap_or_default();
@@ -228,6 +240,15 @@ impl Review {
             .into_iter()
             .filter(|(a, b)| !rules.iter().any(|(k, _)| k == a || k == b))
             .collect();
+        if !self.term && self.baseline != self.edit.read(cx).value().as_ref() {
+            self.observe(Key::Edit);
+        }
+        if !self.pairs.is_empty() {
+            self.observe(Key::Candidates);
+        }
+        if !self.learning.suggestions.is_empty() {
+            self.observe(Key::Suggested);
+        }
     }
     fn set(&self, value: String, w: &mut Window, cx: &mut Context<Self>) {
         self.edit.update(cx, |s, c| s.set_value(value, w, c));
@@ -257,6 +278,7 @@ impl Review {
                 ensure!(!value.trim().is_empty(), "복사할 문장이 없습니다.");
                 if self.learn && self.can_learn(cx) {
                     self.apply(Action::Register, w, cx)?;
+                    usage::hit(Key::Learn);
                 }
                 self.learning.remember();
                 cx.write_to_clipboard(ClipboardItem::new_string(value));
@@ -382,7 +404,30 @@ impl Review {
     fn act(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
         self.notice.clear();
         if let Err(e) = self.apply(a, w, cx) {
+            usage::hit(Key::EditError);
             self.notice = e.to_string()
+        } else {
+            let event = match a {
+                Action::Copy => Some(Key::Copy),
+                Action::Learn => Some(Key::LearnToggle),
+                Action::Reset => Some(Key::Reset),
+                Action::Tools if self.tools => Some(Key::Tools),
+                Action::Dict if self.dict => Some(Key::Dict),
+                Action::Apply => Some(Key::Reapply),
+                Action::Polish => Some(Key::Clean),
+                Action::List => Some(Key::List),
+                Action::Register => Some(Key::Register),
+                Action::Save if self.term => Some(Key::TermSave),
+                Action::Save => Some(Key::SaveDict),
+                Action::Choice(_) => Some(Key::Choose),
+                Action::Recommend(true) => Some(Key::Scoped),
+                Action::Recommend(false) => Some(Key::Always),
+                Action::Skip => Some(Key::Skip),
+                _ => None,
+            };
+            if let Some(k) = event {
+                usage::hit(k)
+            }
         }
         cx.notify();
     }

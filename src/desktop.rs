@@ -1,4 +1,5 @@
 use crate::app::{Event, Mode};
+use crate::usage::{Key, Policy};
 use async_channel::Sender;
 use ksni::{MenuItem, ToolTip, Tray, menu::*};
 use std::{
@@ -109,6 +110,7 @@ pub struct Menu {
     pub ready: bool,
     pub review: bool,
     pub count: usize,
+    pub policy: Policy,
     pub fast: bool,
     pub boost: bool,
     pub finishing: bool,
@@ -144,10 +146,22 @@ impl Tray for Icon {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let m = &self.menu;
         let free = m.mode.is_none() && !m.review;
+        let visible = |event: &Event| {
+            let key = match event {
+                Event::Draft => Key::Draft,
+                Event::Quick if m.mode.is_none() => Key::Quick,
+                Event::Fast => Key::FastToggle,
+                Event::Term => Key::Term,
+                Event::Shortcuts => Key::Shortcuts,
+                _ => return true,
+            };
+            !m.policy.hidden.contains(&key)
+        };
         let item = |label: &str, enabled, event: Event| -> MenuItem<Self> {
             StandardItem {
                 label: label.into(),
-                enabled,
+                enabled: enabled && visible(&event),
+                visible: visible(&event),
                 activate: Box::new(move |s: &mut Icon, _| {
                     let _ = s.tx.try_send(event.clone());
                 }),
@@ -159,7 +173,8 @@ impl Tray for Icon {
             CheckmarkItem {
                 label: label.into(),
                 checked,
-                enabled: free,
+                enabled: free && visible(&event),
+                visible: visible(&event),
                 activate: Box::new(move |s: &mut Icon, _| {
                     let _ = s.tx.try_send(event.clone());
                 }),
@@ -198,6 +213,19 @@ impl Tray for Icon {
             item("용어 등록…", free, Event::Term),
             item("음성 단축 문구…", free, Event::Shortcuts),
             MenuItem::Separator,
+            item(
+                &if m.policy.failed {
+                    "사용 통계 · 저장 오류".into()
+                } else if m.policy.paused {
+                    "사용 통계 · 기록 꺼짐".into()
+                } else if m.policy.candidates > 0 {
+                    format!("사용 통계 · 정리 후보 {}개", m.policy.candidates)
+                } else {
+                    "사용 통계 및 메뉴 정리…".into()
+                },
+                free,
+                Event::Stats,
+            ),
             item("종료", true, Event::Exit),
         ]
     }

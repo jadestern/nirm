@@ -1,5 +1,6 @@
 //! stt/1 stdio and the tray's private live stream. The capture thread is the only
 //! event publisher. Inference can lag without blocking the microphone.
+use crate::usage::{self, Key};
 use crate::{
     engine::{Engine, runtime},
     vad::Vad,
@@ -191,6 +192,9 @@ impl Worker {
         self.vad.reset();
         self.jobs.0.lock().unwrap().clear();
         if !code.is_empty() {
+            if !self.private {
+                usage::hit(Key::PluginError);
+            }
             emit(json!({"kind":"error","epoch":epoch,"code":code}))?;
         }
         if epoch > 0 {
@@ -221,6 +225,16 @@ impl Worker {
         c.from_mic = r.source == "mic";
         c.draft = self.private && r.draft && !c.single;
         c.live = c.draft && r.live;
+        if !self.private {
+            usage::hit(if c.from_mic {
+                Key::PluginMic
+            } else {
+                Key::PluginPcm
+            });
+            if !r.hints.is_empty() {
+                usage::hit(Key::Hints);
+            }
+        }
         let short = c.single && !r.hints.is_empty();
         c.lead = if short { 23 } else { 7 };
         c.tail = if short { 12.min(silence) } else { 5 };
@@ -519,6 +533,9 @@ impl Worker {
             return self.stop("oversize");
         }
         emit(v)?;
+        if !self.private {
+            usage::hit(Key::PluginResult);
+        }
         if c.single || c.finished && c.pending.is_empty() {
             self.stop("")?;
         }

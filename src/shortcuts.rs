@@ -1,4 +1,5 @@
 //! Native local snippet editor. Editing never sends anything to an input context.
+use crate::usage::{self, Key};
 use crate::{
     review::{Guard, Sheet},
     snippets::{Book, FILE, Snippet},
@@ -14,7 +15,7 @@ pub async fn open(cx: &mut AsyncApp) -> Result<Sheet> {
         cx,
         size(px(760.), px(522.)),
         true,
-        true,
+        "음성 단축 문구 관리 중",
         move |guard, w, cx| Editor::new(book, guard, w, cx),
     )
     .await
@@ -159,8 +160,20 @@ impl Editor {
     fn act(&mut self, a: Action, w: &mut Window, cx: &mut Context<Self>) {
         self.warning = false;
         if let Err(e) = self.apply(a, w, cx) {
-            self.message = e.to_string();
+            if self.confirm.is_none() {
+                usage::hit(Key::EditError)
+            }
             self.warning = true;
+            self.message = e.to_string();
+        } else {
+            match a {
+                Action::Select(None) => usage::hit(Key::NewSnippet),
+                Action::Example => usage::hit(Key::Example),
+                Action::Copy => usage::hit(Key::CopySnippet),
+                Action::Delete => usage::hit(Key::DeleteSnippet),
+                Action::Save => usage::hit(Key::SaveSnippet),
+                _ => {}
+            }
         }
         cx.notify()
     }

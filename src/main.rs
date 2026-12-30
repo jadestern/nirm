@@ -1,6 +1,7 @@
 mod app;
 mod caption;
 mod curves;
+mod dashboard;
 mod desktop;
 mod dictation;
 mod engine;
@@ -12,6 +13,7 @@ mod server;
 mod shortcuts;
 mod snippets;
 mod text;
+mod usage;
 mod vad;
 mod worker;
 
@@ -23,7 +25,13 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some("--onnx-server") => server::serve(),
-        Some("--plugin") => worker::run(false),
+        Some("--stats") => usage::report(),
+        Some("--plugin") => {
+            usage::start();
+            let result = worker::run(false);
+            let _ = usage::request(usage::Change::Read);
+            result
+        }
         Some("--worker") => worker::run(true),
         Some("--listen") => app::run(true),
         None | Some("--tray") => app::run(false),

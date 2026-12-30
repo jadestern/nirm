@@ -2,6 +2,8 @@
 
 `scripts/stt-plugin`은 Linux에서 별도 프로세스로 실행한다. manifest의 command는 manifest 기준 상대 경로다. 호스트와 워커는 UTF-8 JSON을 줄마다 하나씩 주고받는다. 로그는 stderr로만 간다. 원문과 음성을 디스크에 쓰지 않는다. 요청 본문은 신뢰된 로컬 호스트에서만 받는다.
 
+기본 Rust 플러그인은 마이크·PCM 시작, 힌트 사용, 전사 결과와 오류 횟수를 [로컬 통계](../README.md#사용-통계-및-메뉴-정리)에 합산한다. 힌트 내용은 기록하지 않는다. 특정 실행을 집계에서 제외하려면 `STT_NO_USAGE=1 scripts/stt-plugin`으로 시작한다. 프로토콜 응답 형식은 그대로다.
+
 ## 시작과 중지
 
 모델 로딩 후 `{"kind":"ready","version":1,"rate":16000}`을 확인한다. 명령은 매번 개행하고 flush한다.

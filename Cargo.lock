@@ -5729,6 +5729,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "jiff 0.2.46",
  "ksni",
  "libc",
  "libloading 0.9.1",

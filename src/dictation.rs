@@ -1,3 +1,4 @@
+use crate::usage::{self, Key};
 use crate::{
     app::Mode,
     text::{self, Pair},
@@ -156,6 +157,28 @@ impl Transcript {
         preview
     }
 
+    fn render_input(&self, raw: &str, polished: &str, expanded: Option<&str>) -> String {
+        if let Some(body) = expanded {
+            usage::hit(Key::Matched);
+            return body.into();
+        }
+        if raw != polished {
+            usage::hit(Key::Polish)
+        }
+        let corrected = text::spell(polished, &self.rules);
+        if corrected != polished {
+            usage::hit(Key::Spell)
+        }
+        text::for_input(&corrected)
+    }
+    fn send(&self, output: &str, expanded: bool, commit: impl FnOnce(&str, &str) -> bool) -> bool {
+        let accepted = commit(&self.context, output);
+        usage::hit(if accepted { Key::Commit } else { Key::Reject });
+        if accepted && expanded {
+            usage::hit(Key::Expanded)
+        }
+        accepted
+    }
     // A single commit after the worker has drained, including the last partial frame.
     pub fn commit_press(&mut self, commit: impl FnOnce(&str, &str) -> bool) -> Option<String> {
         if self.mode != Mode::Push || self.blocked || self.lines.is_empty() {
@@ -163,13 +186,11 @@ impl Transcript {
         }
         let raw = self.lines.join(" ");
         let expanded = self.snippets.expand(&raw);
-        let result = expanded
-            .map(str::to_owned)
-            .unwrap_or_else(|| text::for_input(&text::spell(&text::polish(&raw), &self.rules)));
+        let result = self.render_input(&raw, &text::polish(&raw), expanded);
         if result.is_empty() {
             return None;
         }
-        if !commit(&self.context, &result) {
+        if !self.send(&result, expanded.is_some(), commit) {
             self.multiline_failed = result.contains('\n');
             self.blocked = true;
             return None;
@@ -214,9 +235,7 @@ impl Transcript {
                 return Some(text::restate(&together));
             }
         }
-        let s = expanded
-            .map(str::to_owned)
-            .unwrap_or_else(|| text::for_input(&text::spell(&polished, &self.rules)));
+        let s = self.render_input(&raw, &polished, expanded);
         if live {
             self.lines.push(raw.clone());
         }
@@ -228,7 +247,7 @@ impl Transcript {
             } else {
                 format!(" {s}")
             };
-            if commit(&self.context, &output) {
+            if self.send(&output, expanded.is_some(), commit) {
                 self.last = if expanded.is_some() {
                     raw.clone()
                 } else {

@@ -20,12 +20,14 @@ pub enum Event {
     Boost,
     Term,
     Shortcuts,
+    Stats,
     Exit,
     Worker(serde_json::Value),
     Tick,
     Lost,
 }
 
+use crate::usage::{self, Key};
 use crate::{
     caption::{Caption, DONE_END, DONE_HOLD, Stage},
     desktop::{self, Icon, Menu, Status, notify},
@@ -95,6 +97,7 @@ struct Voice {
     began: Option<Instant>,
     fade: Option<Instant>,
     warned: bool,
+    released: Option<Instant>,
 }
 impl Voice {
     fn clear_recent(&mut self) {
@@ -105,10 +108,8 @@ impl Voice {
         self.menu.review = self.sheet.is_some();
         let state = if !self.menu.ready {
             "모델 준비 중"
-        } else if self.sheet.as_ref().is_some_and(|s| s.shortcuts) {
-            "음성 단축 문구 관리 중"
-        } else if self.sheet.is_some() {
-            "받아쓰기 검토 중"
+        } else if let Some(sheet) = &self.sheet {
+            sheet.status
         } else if self.menu.finishing {
             "마지막 문장 확인 중"
         } else {
@@ -141,6 +142,18 @@ impl Voice {
         } else {
             desktop::focus(&self.bus)
         };
+        usage::hit(match mode {
+            Mode::Push => Key::Push,
+            Mode::Live => Key::Live,
+            Mode::Draft => Key::Draft,
+            Mode::Quick => Key::Quick,
+        });
+        if self.menu.fast {
+            usage::hit(Key::Fast)
+        }
+        if self.menu.boost {
+            usage::hit(Key::Boost)
+        }
         self.serial += 1;
         self.menu.mode = Some(mode);
         self.warned = false;
@@ -173,6 +186,9 @@ impl Voice {
     fn cancel(&mut self, cx: &mut AsyncApp) {
         self.dismiss_confirmation(cx);
         if self.menu.mode.is_some() {
+            if self.menu.mode != Some(Mode::Quick) {
+                usage::hit(Key::Cancel);
+            }
             let _ = self.command("stop");
         }
         self.idle(cx);
@@ -181,6 +197,7 @@ impl Voice {
         if let Some(h) = self.caption.take() {
             let _ = h.update(cx, |_, w, _| w.remove_window());
         }
+        self.released = None;
         self.began = None;
         self.fade = None;
         self.menu.mode = None;
@@ -235,7 +252,14 @@ impl Voice {
             vec![]
         };
         match Sheet::open(cx, original, lines, warning, term).await {
-            Ok(sheet) => self.sheet = Some(sheet),
+            Ok(sheet) => {
+                self.sheet = Some(sheet);
+                if term {
+                    usage::hit(Key::Term)
+                } else if recent {
+                    usage::hit(Key::Review)
+                }
+            }
             Err(_) => notify("검토창을 열지 못했습니다."),
         }
     }
@@ -255,8 +279,18 @@ impl Voice {
         if !missing
             && let Some(result) = t.commit_press(|ctx, text| desktop::commit(&self.bus, ctx, text))
         {
+            if let Some(at) = self.released.take() {
+                usage::release(at.elapsed())
+            }
             self.display(cx, Stage::Done, Some(&result));
             self.confirmation = self.caption.take().map(|h| (h, Instant::now()));
+        }
+        if missing {
+            usage::hit(Key::Error)
+        } else if t.blocked {
+            usage::hit(Key::Blocked)
+        } else if t.order.spoken == 0 {
+            usage::hit(Key::Empty)
         }
         self.idle(cx);
         if missing {
@@ -311,7 +345,10 @@ impl Voice {
                 {
                     let push = t.mode == Mode::Push;
                     match cx.update(|cx| Caption::open(cx, push)).await {
-                        Ok(w) => self.caption = Some(w),
+                        Ok(w) => {
+                            self.caption = Some(w);
+                            usage::hit(Key::Captions)
+                        }
                         Err(_) => notify("자막을 표시할 수 없어 자동 입력만 계속합니다."),
                     }
                 }
@@ -360,6 +397,7 @@ impl Voice {
                     }
                     "endpoint" if !self.menu.finishing => self.display(cx, Stage::Process, None),
                     "final" => {
+                        usage::hit(Key::Final);
                         let reason = v["end_reason"].as_str().unwrap();
                         let raw = clean(v["text"].as_str().unwrap());
                         if let Some(s) = t.segment(n, reason, raw) {
@@ -398,6 +436,7 @@ impl Voice {
                     | Event::Quick
                     | Event::Review
                     | Event::Clear
+                    | Event::Stats
                     | Event::Shortcuts
                     | Event::Term
             )
@@ -423,7 +462,10 @@ impl Voice {
             }
             Event::Worker(v) => self.event(v, cx).await?,
             Event::Press if free && self.menu.ready => self.start(Mode::Push)?,
-            Event::Release if self.menu.mode == Some(Mode::Push) => self.finish(cx)?,
+            Event::Release if self.menu.mode == Some(Mode::Push) && !self.menu.finishing => {
+                self.released = Some(Instant::now());
+                self.finish(cx)?
+            }
             Event::AbortPress if self.menu.mode == Some(Mode::Push) => self.cancel(cx),
             Event::Toggle if self.menu.mode == Some(Mode::Push) => {}
             Event::Toggle => {
@@ -444,11 +486,30 @@ impl Voice {
             Event::Draft if self.menu.mode == Some(Mode::Draft) => self.finish(cx)?,
             Event::Quick if free && self.menu.ready => self.start(Mode::Quick)?,
             Event::Quick if self.transcript.is_some() => self.cancel(cx),
-            Event::Clear if free => self.clear_recent(),
-            Event::Fast if free => self.menu.fast = !self.menu.fast,
-            Event::Boost if free => self.menu.boost = !self.menu.boost,
+            Event::Clear if free => {
+                self.clear_recent();
+                usage::hit(Key::Clear)
+            }
+            Event::Fast if free => {
+                self.menu.fast = !self.menu.fast;
+                usage::hit(Key::FastToggle)
+            }
+            Event::Boost if free => {
+                self.menu.boost = !self.menu.boost;
+                usage::hit(Key::BoostToggle)
+            }
+            Event::Stats if free => match crate::dashboard::open(cx).await {
+                Ok(sheet) => {
+                    self.sheet = Some(sheet);
+                    usage::hit(Key::Dashboard)
+                }
+                Err(_) => notify("사용 통계를 열지 못했습니다."),
+            },
             Event::Shortcuts if free => match crate::shortcuts::open(cx).await {
-                Ok(sheet) => self.sheet = Some(sheet),
+                Ok(sheet) => {
+                    self.sheet = Some(sheet);
+                    usage::hit(Key::Shortcuts)
+                }
                 Err(_) => {
                     notify("단축 문구를 열 수 없습니다. config/snippets.local.json을 확인하세요.")
                 }
@@ -468,6 +529,10 @@ impl Voice {
                 }
             }
             Event::Tick => {
+                self.menu.policy = usage::policy();
+                if self.menu.policy.hidden.contains(&Key::FastToggle) && free {
+                    self.menu.fast = false;
+                }
                 self.history.expire();
                 if let Some(s) = self.sheet.as_ref() {
                     if s.guard.edited.get().elapsed().as_secs() >= 600 {
@@ -512,8 +577,10 @@ pub fn run(listen: bool) -> Result<()> {
     let (tx, rx) = async_channel::unbounded();
     let status = Status::default();
     let bus = desktop::connect(tx.clone(), status.clone())?;
+    usage::start();
     crate::hotkey::listen(tx.clone());
     let menu = Menu {
+        policy: usage::policy(),
         boost: Path::new(text::TERMS).is_file(),
         ..Menu::default()
     };
@@ -571,6 +638,7 @@ pub fn run(listen: bool) -> Result<()> {
         began: None,
         fade: None,
         warned: false,
+        released: None,
     };
     voice.sync();
     gpui_platform::application().run(move |cx| {
@@ -589,6 +657,7 @@ pub fn run(listen: bool) -> Result<()> {
                 }
             }
             voice.cancel(cx);
+            let _ = usage::request(usage::Change::Read);
             cx.update(|cx| cx.quit());
         })
         .detach();

@@ -9,3 +9,5 @@ config/phrases.local.json
 config/spelling.local.txt
 /models/nano-onnx/
 config/snippets.local.json
+config/usage.local.json
+config/usage.local.lock
