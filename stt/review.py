@@ -27,7 +27,10 @@ class Review(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 16)
         layout.setSpacing(12)
-        layout.addWidget(QLabel("받아쓴 내용을 확인하고 수정하세요."))
+        self.pasted = None
+        self.heading = QLabel("받아쓴 내용을 확인하고 수정하세요.")
+        self.heading.setWordWrap(True)
+        layout.addWidget(self.heading)
         tools = QHBoxLayout()
         layout.addLayout(tools)
         self.edit_rules = QPushButton("표기 사전…")
@@ -75,13 +78,13 @@ class Review(QDialog):
         layout.addLayout(actions)
         self.reset = QPushButton("원문으로 되돌리기")
         self.reset.clicked.connect(self.restore)
-        discard = QPushButton("폐기")
-        discard.clicked.connect(self.reject)
+        self.discard = QPushButton("폐기")
+        self.discard.clicked.connect(self.reject)
         self.copy = QPushButton("복사 후 닫기")
         self.copy.clicked.connect(self.copy_once)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
-        for button in (self.reset, discard, self.copy):
+        for button in (self.reset, self.discard, self.copy):
             actions.addWidget(button)
         actions.insertStretch(1)
         self.warning = QTimer(self, singleShot=True)
@@ -110,6 +113,24 @@ class Review(QDialog):
         self.baseline = self.editor.toPlainText()
         self.editor.textChanged.connect(self.preview_correction)
         self.rules.textChanged.connect(self.preview_correction)
+
+    def mark_pasted(self):
+        self.pasted = self.editor.toPlainText()
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowTitle("stt · 입력 후 검토")
+        self.heading.setText(
+            "원래 입력창에 붙여넣기를 요청했습니다. 수정했다면 복사한 뒤 원래 문장을 선택해 붙여넣으세요."
+        )
+        self.discard.setText("닫기")
+        self.copy.setText("수정본 복사 후 닫기")
+
+    def can_replace(self):
+        return (
+            self.pasted is not None
+            and self.editor.toPlainText() == self.pasted
+            and self.rules.toPlainText() == getattr(self, "saved", "")
+            and not self.edit_rules.isChecked()
+        )
 
     def preview_correction(self):
         self.candidate = None

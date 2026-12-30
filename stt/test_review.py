@@ -45,7 +45,9 @@ class ReviewTests(unittest.TestCase):
             patch.object(
                 worker,
                 "readLine",
-                side_effect=[json.dumps(dict(e, epoch=1)).encode() for e in events],
+                side_effect=[
+                    json.dumps(dict(e, epoch=self.tray.epoch)).encode() for e in events
+                ],
             ),
         ):
             self.tray.receive()
@@ -239,6 +241,69 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(sent[-1]["draft"])
         controls.Toggle()
         self.assertEqual(sent[-1]["op"], "stop")
+
+    def start_direct(self):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.utterance()
+        self.tray.toggle()
+
+    @patch("stt.tray.paste_text")
+    def test_paste_and_review_then_reuse_correction(self, paste):
+        from .formatting import SPELLING
+
+        self.start_direct()
+        self.tray.lines = ["오늘 도커 컴포즈로 실행"]
+        self.dispatch(dict(kind="stopped"))
+        review = self.tray.review
+        paste.assert_called_once_with(review.editor.toPlainText())
+        self.assertTrue(review.testAttribute(Qt.WA_ShowWithoutActivating))
+        QTest.qWait(320)
+        self.assertTrue(review.isVisible())
+        review.editor.setPlainText("오늘 Docker Compose로 실행")
+        self.tray.toggle()
+        self.assertIs(self.tray.review, review)
+        review.copy.click()
+        self.assertEqual(paste.call_count, 1)
+        self.assertEqual(self.app.clipboard().text(), "오늘 Docker Compose로 실행")
+        self.assertEqual(SPELLING.read_text(), "도커 컴포즈 => Docker Compose")
+        self.tray.idle()
+        self.start_direct()
+        self.tray.lines = ["오늘 도커 컴포즈로 실행"]
+        self.dispatch(dict(kind="stopped"))
+        paste.assert_called_with("오늘 Docker Compose로 실행")
+        self.assertTrue(self.tray.review.can_replace())
+        self.tray.toggle()
+        self.assertIsNone(self.tray.review)
+        self.assertTrue(self.tray.epoch)
+        self.assertTrue(self.tray.direct)
+
+    @patch("stt.tray.paste_text")
+    def test_unsafe_direct_results_only_open_review(self, paste):
+        for reason in ("missing", "limit", "timeout", "empty"):
+            self.tray.idle()
+            self.tray.toggle()
+            self.utterance("limit" if reason == "limit" else "silence")
+            if reason == "empty":
+                self.tray.lines = ["[인식되지 않은 구간]"]
+            if reason == "timeout":
+                self.tray.limit.timeout.emit()
+            else:
+                self.tray.toggle()
+            self.dispatch(dict(kind="error" if reason == "missing" else "stopped"))
+            self.assertTrue(self.tray.review.isVisible())
+            self.assertFalse(self.tray.review.can_replace())
+            self.tray.review.reject()
+        paste.assert_not_called()
+
+    @patch("stt.tray.paste_text", side_effect=OSError)
+    def test_failed_paste_keeps_review(self, paste):
+        self.start_direct()
+        self.dispatch(dict(kind="stopped"))
+        paste.assert_called_once()
+        self.assertTrue(self.tray.review.isVisible())
+        self.assertFalse(self.tray.review.can_replace())
+        self.assertIn("실패", self.tray.review.heading.text())
 
     def test_draft_learns_on_copy_by_default(self):
         from .review import Review

@@ -263,6 +263,7 @@ class TranscriptOrder:
 class VoiceTray(QSystemTrayIcon):
     def __init__(self):
         super().__init__()
+        self.direct = False
         self.epoch = self.serial = 0
         self.order = self.lines = self.review = None
         self.finishing = False
@@ -271,7 +272,7 @@ class VoiceTray(QSystemTrayIcon):
             lambda: self.showMessage(APP_NAME, "30초 뒤 초안을 마무리합니다.")
         )
         self.limit = QTimer(self, singleShot=True)
-        self.limit.timeout.connect(self.finish_draft)
+        self.limit.timeout.connect(self.review_timeout)
         self.closing = False
         self.loading = True
         self.start_listening = "--listen" in sys.argv
@@ -365,13 +366,19 @@ class VoiceTray(QSystemTrayIcon):
         self.worker.write((json.dumps(request) + "\n").encode())
 
     def toggle(self):
+        if self.review is not None and self.review.can_replace():
+            self.review.reject()
+            self.begin(draft=True, direct=True)
+            return
         if self.review is not None:
             self.review.raise_()
             self.review.activateWindow()
         elif self.epoch and self.lines is None:
             self.stop_dictation()
+        elif self.epoch:
+            self.finish_draft()
         elif self.draft_action.isEnabled():
-            self.toggle_draft()
+            self.begin(draft=True, direct=True)
 
     def quick_or_cancel(self):
         if not self.switch.isEnabled():
@@ -387,6 +394,10 @@ class VoiceTray(QSystemTrayIcon):
         else:
             self.finish_draft()
 
+    def review_timeout(self):
+        self.direct = False
+        self.finish_draft()
+
     def finish_draft(self):
         if self.lines is not None and not self.finishing:
             self.limit.stop()
@@ -396,7 +407,8 @@ class VoiceTray(QSystemTrayIcon):
             self.status("마지막 문장 확인 중 · 우클릭 메뉴에서 취소", "#f9bd53")
             self.write(op="finish")
 
-    def begin(self, *, draft):
+    def begin(self, *, draft, direct=False):
+        self.direct = direct
         self.serial += 1
         self.epoch = self.serial
         self.lines = [] if draft else None
@@ -411,10 +423,12 @@ class VoiceTray(QSystemTrayIcon):
         )
         for action in (self.boost, self.register, self.fast):
             action.setEnabled(False)
-        self.draft_action.setEnabled(draft)
+        self.draft_action.setEnabled(draft and not direct)
         if draft:
-            self.draft_action.setText("초안 완료 및 검토")
-        self.switch.setText("초안 취소" if draft else "듣기 중지")
+            self.draft_action.setText("받아쓰기 중" if direct else "초안 완료 및 검토")
+        self.switch.setText(
+            "녹음 취소" if direct else "초안 취소" if draft else "듣기 중지"
+        )
         self.status("연결 중", "#f9bd53")
 
     def idle(self):
@@ -433,7 +447,7 @@ class VoiceTray(QSystemTrayIcon):
             self.register,
         ):
             action.setEnabled(True)
-        self.status("마이크 꺼짐 · 클릭해서 초안 시작", "#b8c3d2", True)
+        self.status("마이크 꺼짐 · 클릭해서 받아쓰기 시작", "#b8c3d2", True)
 
     def show_review(self, *, missing=False):
         lines = self.lines
@@ -449,11 +463,36 @@ class VoiceTray(QSystemTrayIcon):
             )
             return
         self.review = Review(" ".join(lines))
+        if (
+            self.direct
+            and not missing
+            and not any(
+                "[24초 경계 확인]" in line or "[인식되지 않은 구간]" in line
+                for line in lines
+            )
+            and QApplication.activeWindow() is None
+            and not self.menu.isVisible()
+        ):
+            try:
+                paste_text(self.review.editor.toPlainText())
+                self.review.mark_pasted()
+            except (OSError, subprocess.SubprocessError):
+                self.review.heading.setText(
+                    "입력에 실패했을 수 있습니다. 원래 입력창을 확인하세요."
+                )
         self.review.finished.connect(self.review_closed)
         self.switch.setEnabled(False)
         self.draft_action.setEnabled(False)
-        self.status("초안 검토 중", "#f9bd53", True)
-        self.review.show()
+        self.status(
+            "입력 후 검토 중" if self.review.pasted is not None else "초안 검토 중",
+            "#f9bd53",
+            True,
+        )
+        if self.review.pasted is not None:
+            # Give the target time to consume the injected shortcut before mapping.
+            QTimer.singleShot(250, self.review, self.review.show)
+        else:
+            self.review.show()
 
     def review_closed(self):
         self.review = None
@@ -464,7 +503,12 @@ class VoiceTray(QSystemTrayIcon):
         if self.lines is None:
             self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
         elif not self.finishing:
-            self.status("초안 녹음 중 · 클릭해서 완료", "#25e0b0")
+            self.status(
+                "녹음 중 · 클릭해서 입력"
+                if self.direct
+                else "초안 녹음 중 · 클릭해서 완료",
+                "#25e0b0",
+            )
             self.warning.start(270000)
             self.limit.start(300000)
 
