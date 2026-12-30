@@ -2,7 +2,12 @@
 mod features;
 mod search;
 use anyhow::{Result, anyhow, ensure};
-use ort::{session::Session, value::Tensor};
+use ort::{
+    ep,
+    memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType},
+    session::Session,
+    value::Tensor,
+};
 use search::{Bias, Search};
 use serde_json::Value;
 use std::{
@@ -18,32 +23,58 @@ const EOS: u32 = 3;
 const LIMIT: usize = 256;
 
 pub struct Nano {
+    cuda: bool,
     features: features::Features,
     tokenizer: Tokenizer,
     encoder: Session,
     decoder: Session,
 }
 impl Nano {
-    pub fn load() -> Result<Self> {
+    pub fn load(cuda: bool) -> Result<Self> {
         let dir = Path::new(MODEL);
         ensure!(
             std::fs::read_to_string(dir.join("revision"))?.trim() == REVISION,
             "Nano version"
         );
-        let env = ort::init_from(dir.join("libonnxruntime.so").canonicalize()?)?.build()?;
+        let env = ort::init_from(
+            dir.join(if cuda {
+                "cuda/libonnxruntime.so"
+            } else {
+                "libonnxruntime.so"
+            })
+            .canonicalize()?,
+        )?
+        .build()?;
         let session = |name: &str| -> Result<Session> {
-            Ok(Session::builder(&env)?
-                .with_intra_threads(6)
+            let builder = Session::builder(&env)?
+                .with_intra_threads(if cuda { 1 } else { 6 })
                 .map_err(|e| anyhow!("{e}"))?
                 .with_inter_threads(1)
                 .map_err(|e| anyhow!("{e}"))?
                 .with_config_entry("session.force_spinning_stop", "1")
-                .map_err(|e| anyhow!("{e}"))?
-                .commit_from_file(dir.join(name))?)
+                .map_err(|e| anyhow!("{e}"))?;
+            let mut builder = if cuda {
+                let provider = ep::CUDA::default()
+                    .with_tf32(false)
+                    .with_conv_max_workspace(false)
+                    .with_conv_algorithm_search(ep::cuda::ConvAlgorithmSearch::Heuristic)
+                    .with_arena_extend_strategy(ep::ArenaExtendStrategy::SameAsRequested)
+                    .build()
+                    .error_on_failure();
+                builder
+                    .with_memory_pattern(false)
+                    .map_err(|e| anyhow!("{e}"))?
+                    .with_execution_providers([provider])
+                    .map_err(|e| anyhow!("{e}"))?
+            } else {
+                builder
+            };
+            Ok(builder.commit_from_file(dir.join(name))?)
         };
         let tokenizer =
             Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow!("{e}"))?;
         Ok(Self {
+            cuda,
             features: features::Features::load(dir)?,
             tokenizer,
             encoder: session("encoder.onnx")?,
@@ -54,7 +85,32 @@ impl Nano {
     fn generate(&mut self, pcm: &[f32], bias: &Bias) -> Result<Option<String>> {
         let feat = self.features.extract(pcm)?;
         let features = Tensor::from_array(([1, feat.len() / 128, 128], feat))?;
-        let encoded = self.encoder.run(ort::inputs![features])?;
+        // Keep cross attention and the growing decoder KV cache on device.
+        let binding = if self.cuda {
+            let gpu = MemoryInfo::new(
+                AllocationDevice::CUDA,
+                0,
+                AllocatorType::Device,
+                MemoryType::Default,
+            )?;
+            let cpu = MemoryInfo::new(
+                AllocationDevice::CPU,
+                0,
+                AllocatorType::Device,
+                MemoryType::CPUOutput,
+            )?;
+            let mut enc = self.encoder.create_binding()?;
+            enc.bind_input("features", &features)?;
+            enc.bind_output_to_device("audio", &gpu)?;
+            Some((enc, gpu, cpu))
+        } else {
+            None
+        };
+        let encoded = if let Some((enc, _, _)) = &binding {
+            self.encoder.run_binding(enc)?
+        } else {
+            self.encoder.run(ort::inputs![features])?
+        };
         let audio = &encoded["audio"];
         let mut past = Tensor::from_array(([1, 8, 4, 0, 128], Vec::<f32>::new()))?.into_dyn();
         let mut search = Search::new();
@@ -62,7 +118,19 @@ impl Nano {
             let (batch, tokens, parents) = search.inputs();
             let ids = Tensor::from_array(([batch, tokens.len() / batch], tokens))?;
             let parents = Tensor::from_array(([batch], parents))?;
-            let mut result = self.decoder.run(ort::inputs![ids, audio, &past, parents])?;
+            let mut step;
+            let mut result = if let Some((_, gpu, cpu)) = &binding {
+                step = self.decoder.create_binding()?;
+                step.bind_input("tokens", &ids)?;
+                step.bind_input("audio", audio)?;
+                step.bind_input("past", &past)?;
+                step.bind_input("parents", &parents)?;
+                step.bind_output_to_device("logits", cpu)?;
+                step.bind_output_to_device("present", gpu)?;
+                self.decoder.run_binding(&step)?
+            } else {
+                self.decoder.run(ort::inputs![ids, audio, &past, parents])?
+            };
             let (_, logits) = result["logits"].try_extract_tensor::<f32>()?;
             ensure!(logits.len() == 16384 * batch, "invalid logits");
             if let Some(ids) = search.advance(logits, bias) {

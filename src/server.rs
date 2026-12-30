@@ -71,10 +71,10 @@ fn send(s: &mut UnixStream, v: Value) -> Result<()> {
     s.write_all(&json)?;
     Ok(())
 }
-fn client(mut s: UnixStream, id: u64, tx: &Sender<Event>) -> Result<()> {
+fn client(mut s: UnixStream, id: u64, backend: engine::Backend, tx: &Sender<Event>) -> Result<()> {
     let timeout = Some(Duration::from_secs(5));
     s.set_write_timeout(timeout)?;
-    send(&mut s, json!({"engine":engine::profile(true),"id":id}))?;
+    send(&mut s, json!({"engine":backend.profile(),"id":id}))?;
     loop {
         let mut header = [0; 8];
         s.set_read_timeout(None)?;
@@ -136,10 +136,12 @@ fn run(nano: &mut Nano, job: Job) {
 }
 
 pub fn serve() -> Result<()> {
+    let backend = engine::Backend::selected()?;
+    ensure!(backend != engine::Backend::Torch, "invalid ONNX backend");
     let dir = engine::private_dir()?;
     let fd: i32 = std::env::args().nth(2).unwrap_or_default().parse()?;
     let inherited = fs::metadata(format!("/proc/self/fd/{fd}"))?;
-    let expected = fs::symlink_metadata(dir.join("onnx.lock"))?;
+    let expected = fs::symlink_metadata(dir.join(backend.lock()))?;
     ensure!(
         fd >= 3
             && expected.is_file()
@@ -155,9 +157,9 @@ pub fn serve() -> Result<()> {
     unsafe {
         libc::umask(0o077);
     }
-    let mut nano = Nano::load()?;
+    let mut nano = Nano::load(backend == engine::Backend::Cuda)?;
     nano.infer(&[0.; 16000], &json!({}))?;
-    let path = dir.join("asr-onnx.sock");
+    let path = dir.join(backend.socket());
     if path.exists() {
         fs::remove_file(&path)?;
     }
@@ -195,7 +197,7 @@ pub fn serve() -> Result<()> {
                         next_id += 1;
                         let tx = tx.clone();
                         thread::spawn(move || {
-                            let _ = client(s, next_id, &tx);
+                            let _ = client(s, next_id, backend, &tx);
                             let _ = tx.send(Event::Closed);
                         });
                     }

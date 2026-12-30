@@ -38,22 +38,53 @@ fn receive(socket: &mut UnixStream) -> Result<Value> {
     socket.read_exact(&mut buf)?;
     Ok(serde_json::from_slice(&buf)?)
 }
-pub fn use_onnx() -> Result<bool> {
-    match std::env::var("STT_ENGINE").as_deref() {
-        Ok("onnx") => Ok(true),
-        Ok("torch") => Ok(false),
-        Err(std::env::VarError::NotPresent) => Ok(std::path::Path::new(crate::onnx::MODEL)
-            .join("enabled")
-            .is_file()),
-        _ => bail!("STT_ENGINE must be onnx or torch"),
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Torch,
+    Cpu,
+    Cuda,
 }
-pub fn profile(native: bool) -> Value {
-    let mut v = json!({"protocol":1,"model":"CohereLabs/cohere-transcribe-2.0-nano","revision":crate::onnx::REVISION,"device":"cpu","dtype":"fp32"});
-    if native {
-        v["backend"] = json!("onnx-v1");
+impl Backend {
+    pub fn selected() -> Result<Self> {
+        let dir = std::path::Path::new(crate::onnx::MODEL);
+        match std::env::var("STT_ENGINE").as_deref() {
+            Ok("cuda") => Ok(Self::Cuda),
+            Ok("onnx") => Ok(Self::Cpu),
+            Ok("torch") => Ok(Self::Torch),
+            Err(std::env::VarError::NotPresent) => Ok(if !dir.join("enabled").is_file() {
+                Self::Torch
+            } else if dir.join("cuda/enabled").is_file() {
+                Self::Cuda
+            } else {
+                Self::Cpu
+            }),
+            _ => bail!("STT_ENGINE must be cuda, onnx or torch"),
+        }
     }
-    v
+    pub fn socket(self) -> &'static str {
+        match self {
+            Self::Torch => "asr.sock",
+            Self::Cpu => "asr-onnx.sock",
+            Self::Cuda => "asr-cuda.sock",
+        }
+    }
+    pub fn lock(self) -> &'static str {
+        match self {
+            Self::Torch => "engine.lock",
+            Self::Cpu => "onnx.lock",
+            Self::Cuda => "cuda.lock",
+        }
+    }
+    pub fn profile(self) -> Value {
+        let mut v = json!({"protocol":1,"model":"CohereLabs/cohere-transcribe-2.0-nano","revision":crate::onnx::REVISION,"device":"cpu","dtype":"fp32"});
+        if self != Self::Torch {
+            v["backend"] = json!("onnx-v1");
+        }
+        if self == Self::Cuda {
+            v["device"] = json!("cuda");
+        }
+        v
+    }
 }
 pub fn private_dir() -> Result<PathBuf> {
     let uid = unsafe { libc::getuid() };
@@ -71,10 +102,20 @@ pub fn private_dir() -> Result<PathBuf> {
 
 impl Engine {
     pub fn connect() -> Result<Self> {
+        let backend = Backend::selected()?;
+        match Self::open(backend) {
+            Err(_) if backend == Backend::Cuda && std::env::var_os("STT_ENGINE").is_none() => {
+                eprintln!("STT: CUDA unavailable at startup, using ONNX CPU");
+                Self::open(Backend::Cpu)
+            }
+            other => other,
+        }
+    }
+    fn open(backend: Backend) -> Result<Self> {
         let uid = unsafe { libc::getuid() };
         let dir = private_dir()?;
-        let native = use_onnx()?;
-        let path = dir.join(if native { "asr-onnx.sock" } else { "asr.sock" });
+
+        let path = dir.join(backend.socket());
         let mut child = None;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(55) {
@@ -84,7 +125,7 @@ impl Engine {
                 socket.set_read_timeout(Some(Duration::from_secs(30)))?;
                 socket.set_write_timeout(Some(Duration::from_secs(5)))?;
                 let hello = receive(&mut socket)?;
-                ensure!(hello["engine"] == profile(native), "incompatible engine");
+                ensure!(hello["engine"] == backend.profile(), "incompatible engine");
                 if let Some(mut c) = child.take() {
                     thread::spawn(move || {
                         let _ = std::process::Child::wait(&mut c);
@@ -106,22 +147,37 @@ impl Engine {
                     .append(true)
                     .mode(0o600)
                     .custom_flags(libc::O_NOFOLLOW)
-                    .open(dir.join(if native { "onnx.lock" } else { "engine.lock" }))?;
+                    .open(dir.join(backend.lock()))?;
                 if lock.try_lock().is_ok() {
                     let fd = lock.as_raw_fd();
-                    let mut cmd = if native {
+                    let mut cmd = if backend != Backend::Torch {
                         let mut c = Command::new(std::env::current_exe()?);
                         c.arg("--onnx-server");
+                        if backend == Backend::Cuda {
+                            let dir = std::path::Path::new(crate::onnx::MODEL)
+                                .join("cuda")
+                                .canonicalize()?;
+                            let mut paths = vec![dir];
+                            if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
+                                paths.extend(std::env::split_paths(&old));
+                            }
+                            c.env("LD_LIBRARY_PATH", std::env::join_paths(paths)?)
+                                .env("STT_ENGINE", "cuda");
+                        } else {
+                            c.env("STT_ENGINE", "onnx");
+                        }
                         c
                     } else {
                         let mut c = Command::new(".venv/bin/python");
                         c.args(["-m", "stt.inference"]);
                         c
                     };
+                    if backend != Backend::Cuda {
+                        cmd.env("CUDA_VISIBLE_DEVICES", "");
+                    }
                     cmd.arg(fd.to_string())
                         .envs([
                             ("HF_HUB_OFFLINE", "1"),
-                            ("CUDA_VISIBLE_DEVICES", ""),
                             ("PYTHONPATH", ""),
                             ("OMP_NUM_THREADS", "6"),
                             ("MKL_NUM_THREADS", "6"),
@@ -179,5 +235,22 @@ impl Engine {
             revents: 0,
         };
         unsafe { libc::poll(&mut fd, 1, 0) > 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Backend::*;
+
+    #[test]
+    fn device_selection_never_reuses_a_different_engine() {
+        for (a, b) in [(Cpu, Cuda), (Torch, Cuda), (Torch, Cpu)] {
+            assert_ne!(a.lock(), b.lock());
+            assert_ne!(a.socket(), b.socket());
+            assert_ne!(a.profile(), b.profile());
+        }
+        assert_eq!(Cuda.profile()["device"], "cuda");
+        assert_eq!(Cpu.profile()["device"], "cpu");
+        assert_eq!(Cuda.profile()["dtype"], Cpu.profile()["dtype"]);
     }
 }

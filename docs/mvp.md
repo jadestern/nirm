@@ -27,6 +27,28 @@ busctl --user --json=short call dev.stt.Dictation /Voice dev.stt.Dictation State
 - 임시 홈, 독립 D-Bus와 Xvfb 안의 Wayland 세션에서 모의 parec로 합성 한국어 PCM 4개를 시간에 맞춰 보냈다. Rust 트레이 → GPUI 자막 → Nano CPU → Fcitx5 → Qt 입력란에서 요일 정정, 이어 말하기, 추임새 제거, 사전 적용과 마침표 없는 입력 3건을 확인했다. 종료 후 창이 뜨지 않고 메뉴에서 최근 3건을 열 수 있었다. 편집기에서 단어를 바꿔 Ctrl+S로 임시 사전에 등록했다. 실물 마이크와 사용자 앱은 별도 확인 대상이다.
 - 아래 Qt 트레이와 Python 워커 전용 시험 및 지연 수치는 기존 구현의 검증 기록이다. 두 구현은 Fcitx5 애드온을 공유한다. 모델 공유는 같은 엔진을 선택한 경우에만 가능하다.
 
+## CUDA와 CPU 비교
+
+2026-12-31 Intel Core Ultra 7 265K(논리 CPU 20개)와 GeForce RTX 5070 Ti에서 같은 Nano ONNX FP32 모델과 Rust 전사 코드를 시험했다. GPU는 ONNX Runtime 1.32.0 CUDA, cuDNN 9.29.0.40을 썼다. TF32를 끄고 인코더 출력과 디코더 캐시를 GPU에 유지했다. Silero, 특징 추출, 토큰 선택과 용어 가중치 계산은 CPU에 남겼다.
+
+- [Google FLEURS](https://huggingface.co/datasets/google/fleurs) 한국어 시험 음성 380건을 아래 ONNX 전환 시험과 같은 방식으로 비교했다. 두 엔진의 전사문 380쌍이 모두 같았고 정규화한 문자 오류율은 각각 4.54%였다. 개인 용어 18건도 가중치를 끄면 13건, 1이면 14건, 실제 설정 2·4에서는 15건을 맞혔다. 총 54쌍의 전사문이 모두 일치했다.
+- 같은 88쌍을 이번에 다시 측정했다. `STT_ENGINE=onnx`와 `STT_ENGINE=cuda`를 분리된 런타임에서 예열했다. 개인 용어 유무를 나눠 각 음성을 두 엔진에 교대로 보냈다. 모든 전사문이 같았다. 로컬 소켓에 요청한 시점부터 응답까지 측정했다. 녹음, 음성 구간 판정, 문장 정리, 입력과 애니메이션은 제외했다.
+
+| 조건 | 쌍 | CPU 중앙값 | GPU 중앙값 | CPU P95 | GPU P95 |
+|---|---:|---:|---:|---:|---:|
+| 합성 · 개인 용어 | 24 | 213ms | 40ms | 446ms | 75ms |
+| 실제 · 개인 용어 | 20 | 445ms | 74ms | 551ms | 88ms |
+| 개인 용어 전체 | 44 | 358ms | 59ms | 532ms | 88ms |
+| 용어 없음 | 44 | 313ms | 48ms | 466ms | 72ms |
+| 전체 | 88 | 320ms | 53ms | 525ms | 85ms |
+
+추론 요청 전후 `/proc/<pid>/task/*/schedstat`에서 서버 스레드별 실행 시간의 차이를 합산했다. 개인 용어 44건의 건당 평균 CPU 시간은 1,899ms에서 58ms로 줄었다. CPU 시간을 총 경과 시간으로 나누면 평균 5.75코어와 1.01코어다. 이를 다시 논리 CPU 20개로 나눈 서버 점유율은 각각 28.7%와 5.0%였다. 전체 PC의 다른 앱은 제외했다. GPU 서버는 초기 예열 뒤 약 2.6GiB, 380건 직후 약 3.5GiB의 VRAM을 점유했다. 메모리는 입력 길이와 동시 사용 앱에 따라 달라질 수 있다.
+
+실제 트레이를 수음 없이 10초간 관찰한 별도 측정에서 트레이, 워커와 추론 서버를 더한 CPU 비중은 CPU 기본값일 때 0.004%, GPU 기본값일 때 0.015%였다. 활성 추론보다 작은 수치여서 백그라운드 활동과 측정 구간에 민감하다.
+
+- `STT_ENGINE=cuda cargo test --locked --release -- --include-ignored`와 `STT_ENGINE=onnx cargo test --locked --release --test pcm -- --ignored`로 각 장치에서 워커를 확인한다. 임시 런타임에서 플러그인 둘이 `asr-cuda.sock`의 동일 PID를 사용했다. 한쪽 종료 후에도 전사했고 마지막 종료 약 30초 뒤 서버가 사라졌다.
+- 임시 설치에서 `CUDA_VISIBLE_DEVICES=""`로 GPU를 감췄다. GPU 명시 시에는 준비에 실패하고 자동 선택 시에는 `asr-onnx.sock`으로 CPU가 준비됐다. 마이크는 열지 않았다.
+
 ## Nano ONNX 전환 검증
 
 2026-12-31 같은 PC에서 동일한 Nano 체크포인트 `d99838e2`를 CPU 6스레드, FP32로 비교했다. 양자화하지 않았다. 변환과 기본값 전환은 [설치 절차](../README.md#nano-onnx-준비)를 따른다. `STT_ENGINE=torch`와 `STT_ENGINE=onnx`로 Rust 플러그인을 각각 실행해 비교한다.
@@ -94,7 +116,7 @@ P95는 오름차순에서 95% 순위를 올림해 선택했다. 측정값은 이
 
 ## 공유 추론 검증
 
-`.venv/bin/python -m unittest stt.test_inference`로 모의 모델과 실제 Unix 소켓에서 동일 세대·다른 어휘, 한 연결만 종료, 헤더 크기, 버전 충돌, 우선순위와 유휴 해제를 확인한다. 실제 모델은 같은 런타임에서 두 클라이언트를 시작해 ONNX의 `asr-onnx.sock` 또는 PyTorch의 `asr.sock`에서 `SO_PEERCRED` PID와 초기 엔진 정보가 일치하는지 확인한다. `device=cpu`, `dtype=fp32`, Nano 모델 ID를 기대한다. 한쪽을 닫고 나머지 연결로 PCM을 전사한 다음 마지막 종료 후 약 30초에 소켓과 프로세스가 사라지는지 확인한다.
+`.venv/bin/python -m unittest stt.test_inference`로 모의 모델과 실제 Unix 소켓에서 동일 세대·다른 어휘, 한 연결만 종료, 헤더 크기, 버전 충돌, 우선순위와 유휴 해제를 확인한다. 실제 모델은 같은 런타임에서 두 클라이언트를 시작해 CUDA의 `asr-cuda.sock`, CPU ONNX의 `asr-onnx.sock` 또는 PyTorch의 `asr.sock`에서 `SO_PEERCRED` PID와 초기 엔진 정보가 일치하는지 확인한다. `device=cuda` 또는 `device=cpu`, `dtype=fp32`, Nano 모델 ID를 기대한다. 한쪽을 닫고 나머지 연결로 PCM을 전사한 다음 마지막 종료 후 약 30초에 소켓과 프로세스가 사라지는지 확인한다.
 
 추론 소켓은 `$XDG_RUNTIME_DIR/stt-<uid>` 아래에 둔다. 런타임 변수가 없는 PCM 실행은 `/tmp/stt-<uid>`를 사용한다. 사용자 전용 디렉터리와 양쪽 소켓 UID를 확인한다. 동일 UID의 다른 프로그램은 신뢰 경계 안에 있다. 동시 실행 시 같은 런타임 경로가 필요하다. 부모의 GPU 지정과 무관하게 추론 자식은 GPU를 숨기고 OMP와 MKL을 6스레드로 설정한다.
 

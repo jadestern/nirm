@@ -14,7 +14,7 @@ gpui_platform = { version = "=0.3.0", features = ["wayland","x11"] }
 gpui-component = "=1.2.0"
 ksni = { version = "0.4", features = ["blocking"] }
 libc = "0.2"
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std","load-dynamic","api-31"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std","load-dynamic","api-31","cuda"] }
 regex = "1"
 rustix = {version="1", features=["net"]}
 serde = { version = "1", features = ["derive"] }

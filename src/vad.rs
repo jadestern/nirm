@@ -9,7 +9,7 @@ pub struct Vad {
 }
 impl Vad {
     pub fn load() -> Result<Self> {
-        let (lib, model) = if crate::engine::use_onnx()? {
+        let (lib, model) = if crate::engine::Backend::selected()? != crate::engine::Backend::Torch {
             let dir = std::path::Path::new(crate::onnx::MODEL);
             (dir.join("libonnxruntime.so"), dir.join("silero.onnx"))
         } else {

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Install only the native runtime next to the exported model. No change to .venv.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+root=models/nano-onnx
+test -f "$root/revision" || { echo "Export Nano ONNX first" >&2; exit 1; }
+test ! -e "$root/cuda" || { echo "CUDA runtime already exists" >&2; exit 1; }
+tmp=$(mktemp -d "$root/.cuda-XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+uv pip install --python .venv/bin/python --target "$tmp/packages" --no-deps \
+    onnxruntime-gpu==1.32.0 nvidia-cudnn-cu13==9.29.0.40
+ort=$tmp/packages/onnxruntime
+dst=$tmp/runtime
+mkdir "$dst"
+cp "$ort/capi/libonnxruntime.so.1.32.0" "$dst/libonnxruntime.so"
+cp "$ort/capi/"libonnxruntime_providers_{cuda,shared}.so "$dst/"
+cp "$ort/LICENSE" "$dst/onnxruntime-LICENSE"
+cp "$tmp/packages/nvidia/cudnn/lib/"libcudnn*.so.9 "$dst/"
+cp "$tmp/packages/"nvidia_cudnn_cu13-*.dist-info/licenses/LICENSE "$dst/cudnn-LICENSE"
+ln -s libcudnn.so.9 "$dst/libcudnn.so"
+mv -T "$dst" "$root/cuda"
