@@ -1,10 +1,10 @@
 # STT 세션 인수인계
 
-2026-12-31 · [jadestern/stt](https://github.com/jadestern/stt) · main · 실시간 자막과 문장별 자동 입력, 최근 10문장 검토
+2026-12-31 · [jadestern/stt](https://github.com/jadestern/stt) · main · Rust와 GPUI 기본 실행, 실시간 자막과 문장별 자동 입력, 최근 10문장 검토
 
 ## 다음 세션에서 먼저 할 일
 
-작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 사용자 요청은 GPU를 점유하지 않는 한국어 로컬 받아쓰기다. Cohere Transcribe 2 Nano CPU 단일 모델을 유지한다.
+작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 전사에는 GPU를 쓰지 않는다. 화면은 GPUI로 그린다. Cohere Transcribe 2 Nano CPU 단일 모델을 유지한다.
 
 가장 먼저 **실물 마이크 → 실시간 자막 → 문장별 확정 → Codex 입력 → 트레이에서 최근 받아쓰기 검토**를 한 번에 검증할 것. 각 부분은 시험했으나 최신 코드로 전체 흐름을 실측하지 않았다. 현재 사용자가 검토창을 편집하고 있을 수 있다. 상태 확인 전 트레이를 종료하지 않는다.
 
@@ -16,13 +16,13 @@ busctl --user introspect org.fcitx.Fcitx5 /stt dev.stt.Input1
 pactl get-default-source
 ```
 
-기존 PC에는 사용자용 Fcitx5 애드온과 검토창 모듈이 설치·빌드되어 있으며 마지막 코드 변경 후 트레이를 다시 시작했다. 새 환경에서는 README의 환경 설정을 따른다. 빌드 산출물, 모델 캐시, 개인 사전과 녹음은 Git으로 전달하지 않는다.
+기존 PC는 사용자용 Fcitx5 애드온과 Rust 트레이를 실행 중이다. Rust 변경 후 `scripts/build-rust`로 다시 빌드한다. 실행 중인 트레이가 대기 상태일 때 종료하고 `scripts/toggle-voice --tray`로 시작한다. 종료하면 최근 기록이 비워진다. 실행 파일이 없거나 `STT_LEGACY=1`이면 기존 구현을 사용한다. 새 환경에서는 README의 환경 설정을 따른다. 빌드 산출물, 모델 캐시, 개인 사전과 녹음은 Git으로 전달하지 않는다.
 
 ## 사용자에게 보이는 동작
 
 - **Cmd + M**은 Linux Super + M이다. 현재 niri 바인딩은 nirm의 기존 호환 스크립트가 유휴 상태에서 `scripts/toggle-voice`로 넘긴다. Fish의 `stt`도 같은 Toggle을 호출한다. `stt tray`는 수음 없이 실행하고 `stt status`로 확인한다.
-- 첫 토글로 하단 자막을 시작하고 잠시 쉬면 정리한 문장을 Fcitx5로 한 번씩 입력한다. 무음 기준은 기본 736ms, 이어지는 표현은 1504ms, 짧은 말 모드는 224ms다. 교정은 로컬 규칙과 사전을 쓴다. 클라우드 비교는 합성문으로만 했고 앱에는 연결하지 않았다. 두 번째 토글은 미확정 꼬리만 처리하고 검토창 없이 대기한다. 우클릭 → **최근 받아쓰기 검토**를 누르면 최근 10분 이내의 최대 10문장을 한 줄씩 편집한다. 메모리의 원문은 다시 열 때 최신 사전을 적용한다. **최근 받아쓰기 지우기** 또는 Stop으로 기록을 지운다. Enter를 보내지 않는다. 말하지 않고 끄면 알림 없이 대기한다.
-- 자동 입력에는 클립보드와 키 합성을 쓰지 않는다. 원래 입력창에서 고친 내용을 추적하지 않는다. 검토창 본문에서 단어를 고치면 표기 후보가 표시된다. 여러 후보는 선택할 수 있다. **사전에 등록**이나 Ctrl+S로 `config/spelling.local.txt`에 저장하고 남은 일치 항목에도 적용한다. 한글 발음 한 곳을 영문으로 바꾼 경우에는 기존 복사 시 자동 등록 옵션도 유지한다. **문장 정리**에서 목록, 반복·추임새, 사전 재적용을 선택한다. 전체 복사는 모든 줄을 포함한다. 한 문장은 선택 후 Ctrl+C로 옮긴다.
+- 첫 토글로 하단 자막을 시작하고 잠시 쉬면 정리한 문장을 Fcitx5로 한 번씩 입력한다. 무음 기준은 기본 736ms, 이어지는 표현은 1504ms, 짧은 말 모드는 224ms다. 교정은 로컬 규칙과 사전을 쓴다. 클라우드 비교는 합성문으로만 했고 앱에는 연결하지 않았다. 두 번째 토글은 미확정 꼬리만 처리하고 검토창 없이 대기한다. 우클릭 → **최근 받아쓰기 검토**를 누르면 최근 10분 이내의 최대 10문장을 한 줄씩 편집한다. 메모리의 원문은 다시 열 때 최신 사전을 적용한다. **최근 받아쓰기 지우기** 또는 Stop으로 기록을 지운다. 자동 입력, 자막과 최근 받아쓰기 기본 표시에서 문장 끝 마침표를 생략한다. 원문 복원은 기존 문장부호를 유지한다. Enter를 보내지 않는다. 말하지 않고 끄면 알림 없이 대기한다.
+- 자동 입력에는 클립보드와 키 합성을 쓰지 않는다. 원래 입력창에서 고친 내용을 추적하지 않는다. 검토창 본문에서 단어와 띄어쓰기를 고치면 한글끼리의 교체를 포함해 언어에 관계없이 표기 후보가 표시된다. 단순 추가·삭제와 숫자 변경은 제외한다. 여러 후보는 선택할 수 있다. **사전에 등록**이나 Ctrl+S로 `config/spelling.local.txt`에 저장하고 남은 일치 항목에도 적용한다. 한글 발음 한 곳을 영문으로 바꾼 경우에는 기존 복사 시 자동 등록 옵션도 유지한다. **문장 정리**에서 목록, 반복·추임새, 사전 재적용을 선택한다. 전체 복사는 모든 줄을 포함한다. 한 문장은 선택 후 Ctrl+C로 옮긴다.
 - 같은 발화의 “월요일 아니 화요일” 같은 요일·시각 정정은 전송 전에 적용한다. 구간을 넘어 앞말을 정정하면 이후 자동 입력을 중단하고 검토창에서 수정본을 제공한다. 이미 입력된 내용은 자동 삭제하지 않는다. 일반 문장 정정은 미지원이다.
 - 변경하지 않은 정상 검토창은 다음 토글로 닫고 새 녹음을 시작한다. 수정 중이거나 오류가 난 검토창은 내용을 보존한다. 트레이의 **초안 시작**은 검토 전용, **빠른 입력 시작**은 검토 없이 구간별 입력이다. 후자는 중지 시 미확정 발화를 버린다.
 
@@ -30,26 +30,30 @@ pactl get-default-source
 
 | 위치 | 역할 |
 |---|---|
-| `stt/tray.py` | Toggle과 세션 순서 검증, append_segment의 보류와 commit_sentence의 전송, show_review의 검토 처리 |
-| `stt/standalone.py`, `stt/plugin.py`, `stt/inference.py` | 단독 finish 처리, 공개 [stt/1 계약](plugin.md), 공유 CPU 추론. 플러그인은 직접 입력하지 않는다. |
-| `stt/input_method.py`, `fcitx5/stt.cpp` | 녹음 시작 시 Focus로 컨텍스트를 고정하고 Commit 시 다시 확인한다. 민감 입력, 조합 중, 포커스 변경, 불명확한 응답에서 재전송하지 않는다. |
-| `stt/caption.py` | 입력을 받지 않는 하단 자막, 음량과 임시 인식 표시 |
-| `stt/review.py`, `stt/review_style.py`, `stt/review_layer.cpp` | 검토창과 표기 저장. Wayland에서는 오른쪽 위 레이어를 사용한다. 라이브러리가 없으면 트레이의 검토창 열기를 사용한다. |
-| `stt/formatting.py` | 표기 사전, 정정 규칙, 목록 정리, 반복·추임새 제거 |
+| `src/app.rs`, `src/dictation.rs` | Toggle, 세션 순서, 보류·확정과 발화별 전송, 최근 10문장 |
+| `src/worker.rs`, `src/vad.rs` | 수음, Silero ONNX, 단독 finish, [stt/1](plugin.md)과 비공개 자막 이벤트 |
+| `src/engine.rs`, `stt/inference.py` | 동일 사용자 Unix 소켓으로 공유 Nano CPU 추론 서비스 사용 |
+| `src/desktop.rs`, `fcitx5/stt.cpp` | 트레이와 D-Bus, Focus와 Commit의 입력 컨텍스트 검증 |
+| `src/caption.rs`, `src/curves.rs` | 하단 GPUI 자막과 fframes로 생성한 곡선. 동작 줄이기는 `STT_REDUCED_MOTION=1` |
+| `src/review.rs`, `src/text.rs` | GPUI 검토창, 교정 후보, 표기 저장과 문장 정리 |
 
-Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`로 먼저 검증한다. 실제 적용은 `scripts/install-fcitx5` 후 사용자 Fcitx5 재시작이 필요하다. 검토창 모듈은 `scripts/build-review-layer`로 별도 빌드한다. 트레이에 로드된 코드는 재실행해야 바뀐다.
+Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`로 먼저 검증한다. 실제 적용은 `scripts/install-fcitx5` 후 사용자 Fcitx5 재시작이 필요하다. 기존 Qt 구현에서만 `scripts/build-review-layer`가 필요하다. 트레이에 로드된 코드는 재실행해야 바뀐다.
 
 ## 검증 결과와 남은 확인
 
-1. 자동 테스트 92개 통과. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
+1. Rust 단위 시험 10개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
 2. 실제 Codex 입력창에 Fcitx5로 테스트 문구를 넣고 화면에서 확인했다. 당시 두 번째 테스트는 토글 스크립트와 고정 문구를 사용했다. 물리 단축키와 실제 음성의 통합 시험은 아니다. 실제 입력 시험 시 기존 초안 보존, Enter 금지.
-3. niri의 focus-follows-mouse 때문에 on-demand만 설정하면 포커스를 빼앗는 경우가 있었다. 초기 모드를 none으로 바꾼 뒤 Codex 포커스 유지와 모의 클릭 시 on-demand 전환을 확인했다. **실제 첫 클릭만으로 검토창 편집이 되는지**, 닫은 뒤 원래 앱에서 연속 녹음되는지 확인이 필요하다.
+3. 격리된 Wayland에서 실시간 자막은 키보드와 포인터 입력 없이 표시됐다. 최근 3문장 검토 레이어를 클릭한 뒤 편집하고 Ctrl+S로 임시 사전에 저장했다. 실제 사용자 환경에서는 검토창을 닫은 다음 원래 앱에 연속 입력되는지 추가 확인한다.
 4. Codex에서 주변 문장을 제공하지 않아 앞서 전송한 텍스트를 안전하게 대조하기 어렵다. Fcitx5가 요청을 수락해도 앱의 실제 반영까지 보장하지 않는다. 한 앱이 여러 입력란에 같은 컨텍스트를 쓰면 포커스 이동을 놓칠 수 있다. 터미널과 개별 웹 편집기 호환성은 미확인이다.
 5. 재현 순서는 빈 입력창에 포커스 → 토글 시작 → “첫 번째 문장” → 1초 이상 쉬고 입력 확인 → “두 번째 문장” 직후 종료 → 자동 창 없이 대기 → 트레이의 최근 받아쓰기 검토 → 중복·누락·포커스 확인이다. 실패 시 마이크 스트림, 전사 결과, Fcitx5 컨텍스트, 검토창 경고를 구분한다. 음성·전사문은 진단 로그에 남기지 않는다.
 
 ## 회귀 검사
 
 ```sh
+scripts/build-rust
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --release
 /usr/bin/python -m unittest stt.test_tray stt.test_review
 .venv/bin/python -m unittest stt.test_worker stt.test_plugin stt.test_inference stt.test_standalone
 TRANSFORMERS_VERBOSITY=error .venv/bin/python stt/worker.py </dev/null
@@ -57,5 +61,3 @@ fish -n scripts/stt.fish
 ruff check stt fcitx5
 git diff --check
 ```
-
-관련 구현 커밋은 `ff777e7` 표기 학습, `fbceca8` 입력과 검토 병행, `2ad1b3d` Fcitx5, `e701bf4` 포커스, `12ec39b` 구간별 입력, `6be4e41` 무음 알림 제거 순이다.

@@ -1,0 +1,312 @@
+//! The window never takes keyboard or pointer focus. Only the native UI clock
+//! interpolates the baked tracks. It has no access to the input method.
+use crate::curves::*;
+use gpui::{
+    layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
+    prelude::*,
+    *,
+};
+use std::time::Instant;
+fn sample(track: &[f32], s: f32) -> f32 {
+    let n = s.max(0.) * FPS;
+    let i = n as usize;
+    if i + 1 >= track.len() {
+        return track[track.len() - 1];
+    }
+    track[i] + (track[i + 1] - track[i]) * n.fract()
+}
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Stage {
+    #[default]
+    Listen,
+    Hold,
+    Process,
+    Finish,
+    Done,
+    Blocked,
+}
+impl Stage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Listen => "듣는 중",
+            Self::Hold => "이어 듣는 중",
+            Self::Process => "정리 중",
+            Self::Finish => "마무리 중",
+            Self::Done => "입력 요청 완료",
+            Self::Blocked => "입력 중단 · 최근 받아쓰기에서 확인",
+        }
+    }
+}
+pub struct Caption {
+    stage: Stage,
+    text: String,
+    stable: usize,
+    opened: Instant,
+    changed: Instant,
+    revealed: Instant,
+    resized: Instant,
+    level_at: Instant,
+    levels: [f32; 7],
+    previous: [f32; 7],
+    origin: f32,
+    reduced: bool,
+}
+impl Caption {
+    pub fn open(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Self>>> {
+        let bounds = Bounds::centered(None, size(px(580.), px(136.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: false,
+                titlebar: None,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                kind: WindowKind::LayerShell(LayerShellOptions {
+                    namespace: "stt-caption".into(),
+                    anchor: Anchor::BOTTOM,
+                    exclusive_zone: Some(px(0.)),
+                    margin: Some((px(0.), px(0.), px(36.), px(0.))),
+                    keyboard_interactivity: KeyboardInteractivity::None,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_input_region(Some(&[]));
+                let now = Instant::now();
+                cx.new(|_| Self {
+                    stage: Stage::Listen,
+                    text: String::new(),
+                    stable: 0,
+                    opened: now,
+                    changed: now,
+                    revealed: now,
+                    resized: now,
+                    level_at: now,
+                    levels: [0.; 7],
+                    previous: [0.; 7],
+                    origin: 0.,
+                    reduced: std::env::var("STT_REDUCED_MOTION").is_ok_and(|s| s == "1"),
+                })
+            },
+        )
+    }
+    fn progress(&self, curve: &[f32], start: Instant) -> f32 {
+        if self.reduced {
+            1.
+        } else {
+            sample(curve, start.elapsed().as_secs_f32())
+        }
+    }
+    fn extent(&self) -> f32 {
+        let open = !self.text.is_empty();
+        self.origin
+            + ((open as u8) as f32 - self.origin)
+                * self.progress(if open { EXPAND } else { CLOSE }, self.resized)
+    }
+    pub fn set(&mut self, stage: Stage, t: Option<&str>, cx: &mut Context<Self>) {
+        let clean = t.map(crate::text::for_input);
+        if let Some(s) = clean.as_deref() {
+            if s.is_empty() != self.text.is_empty() {
+                self.origin = self.extent();
+                self.resized = Instant::now();
+            }
+            self.stable = if stage == Stage::Listen {
+                self.text
+                    .chars()
+                    .zip(s.chars())
+                    .take_while(|(a, b)| a == b)
+                    .map(|(c, _)| c.len_utf8())
+                    .sum()
+            } else {
+                s.len()
+            };
+            if self.text != s {
+                self.revealed = Instant::now();
+                self.text = s.into();
+            }
+        }
+        if self.stage != stage || stage == Stage::Done {
+            self.stage = stage;
+            self.changed = Instant::now();
+        }
+        cx.notify()
+    }
+    fn bars(&self) -> [f32; 7] {
+        let t = self.progress(LEVEL, self.level_at);
+        std::array::from_fn(|i| self.previous[i] + t * (self.levels[i] - self.previous[i]))
+    }
+    pub fn meter(&mut self, rms: f32, cx: &mut Context<Self>) {
+        let value = ((rms - 0.002).max(0.) * 8.).sqrt().min(1.);
+        if value == 0. && self.levels == [0.; 7] {
+            return;
+        }
+        self.previous = self.bars();
+        self.level_at = Instant::now();
+        self.levels.rotate_left(1);
+        self.levels[6] = value;
+        if matches!(self.stage, Stage::Listen | Stage::Hold) {
+            cx.notify()
+        }
+    }
+}
+impl Render for Caption {
+    fn render(&mut self, win: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let age = self.changed.elapsed().as_secs_f32();
+        let working = matches!(self.stage, Stage::Process | Stage::Finish);
+        if !self.reduced
+            && (working
+                || age < 0.26
+                || self.resized.elapsed().as_secs_f32() < 0.36
+                || self.revealed.elapsed().as_secs_f32() < 0.16
+                || self.level_at.elapsed().as_secs_f32() < 0.11)
+        {
+            win.request_animation_frame();
+        }
+        let f = self.extent();
+        let intro = self.progress(ENTER, self.opened);
+        let width = 258. + 298. * f;
+        let accent = if self.stage == Stage::Blocked {
+            rgb(0xffc680)
+        } else {
+            rgb(0x87edd6)
+        };
+        let mut icon = div()
+            .w(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(2.));
+        if matches!(self.stage, Stage::Done | Stage::Blocked) {
+            let progress = self.progress(CHECK, self.changed);
+            icon = icon.child(div().text_size(px(21.)).opacity(progress).child(
+                if self.stage == Stage::Done {
+                    "✓"
+                } else {
+                    "!"
+                },
+            ));
+        } else if working {
+            for i in 0..3 {
+                let v = if self.reduced {
+                    0.
+                } else {
+                    sample(PULSE, (age - i as f32 * 0.11).rem_euclid(0.9))
+                };
+                icon = icon.child(
+                    div()
+                        .w(px(5.))
+                        .mx(px(1.))
+                        .rounded_full()
+                        .bg(accent)
+                        .h(px(5. + 7. * v)),
+                );
+            }
+        } else {
+            for (i, v) in self.bars().iter().enumerate() {
+                icon = icon.child(
+                    div()
+                        .w(px(3.))
+                        .h(px(4. + v * (22. - (i as f32 - 3.).abs() * 2.8)))
+                        .rounded_full()
+                        .bg(accent),
+                );
+            }
+        }
+        let mut head = div()
+            .flex()
+            .items_center()
+            .h(px(52. - 7. * f))
+            .flex_shrink_0()
+            .gap(px(10.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(accent)
+            .child(icon)
+            .child(self.stage.label())
+            .child(div().flex_1());
+        if self.stage != Stage::Blocked || width > 400. {
+            head = head
+                .child(
+                    div()
+                        .text_color(rgb(0xd4e1e6))
+                        .bg(rgb(0x263a44))
+                        .border_1()
+                        .border_color(rgb(0x49606a))
+                        .rounded(px(6.))
+                        .px(px(7.))
+                        .py(px(2.))
+                        .child("⌘ M"),
+                )
+                .child(div().text_color(rgb(0xb6c7cf)).child("마치기"));
+        }
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .w(px(width))
+            .h(px(54. + 58. * f))
+            .px(px(19.))
+            .rounded(px(27. - 8. * f))
+            .bg(rgb(0x192b33))
+            .border_1()
+            .border_color(rgb(0x455e67))
+            .shadow_lg()
+            .child(head);
+        if f > 0.54 && !self.text.is_empty() {
+            let skip = self
+                .text
+                .char_indices()
+                .rev()
+                .nth(200)
+                .map_or(0, |(i, _)| i);
+            let visible = &self.text[skip..];
+            let split = self.stable.saturating_sub(skip).min(visible.len());
+            let alpha = (150. + 105. * self.progress(REVEAL, self.revealed)) as u32;
+            let one_line = visible
+                .chars()
+                .map(|c| if c.is_ascii() { 10 } else { 19 })
+                .sum::<usize>()
+                <= 510;
+            let text = StyledText::new(visible.to_owned()).with_highlights([(
+                split..visible.len(),
+                HighlightStyle {
+                    color: Some(rgba(0xbdcfd700 | alpha).into()),
+                    ..Default::default()
+                },
+            )]);
+            panel = panel.child(
+                div()
+                    .h(px(52.))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .opacity(((f - 0.54) / 0.4).clamp(0., 1.))
+                    .flex()
+                    .flex_col()
+                    .when(one_line, |d| d.justify_center())
+                    .when(!one_line, |d| d.justify_end())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(516.))
+                            .text_size(px(18.))
+                            .text_color(rgb(0xf6fafb))
+                            .line_height(px(26.))
+                            .child(text),
+                    ),
+            );
+        }
+        div()
+            .size_full()
+            .font_family("IBM Plex Sans KR")
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .pb(px(3. + intro * 9.))
+            .opacity(intro)
+            .child(panel)
+    }
+}

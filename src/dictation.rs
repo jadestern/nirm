@@ -1,0 +1,259 @@
+use crate::{
+    app::Mode,
+    text::{self, Pair},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
+#[derive(Default)]
+pub struct Order {
+    pub spoken: u64,
+    pub ended: u64,
+    end: u64,
+    pending: VecDeque<(u64, u64, u64, String)>,
+    last_preview: u64,
+}
+impl Order {
+    pub fn complete(&self) -> bool {
+        self.pending.is_empty() && self.spoken == self.ended
+    }
+    pub fn accept(&mut self, v: &Value) -> Result<()> {
+        let n = v["utterance"].as_u64().context("sequence")?;
+        match v["kind"].as_str() {
+            Some("speech") => {
+                ensure!(
+                    n == self.spoken + 1 && self.ended == self.spoken,
+                    "speech order"
+                );
+                self.spoken = n;
+            }
+            Some("endpoint" | "final") => {
+                let start = v["start"].as_u64().context("start")?;
+                let end = v["end"].as_u64().context("end")?;
+                let reason = v["end_reason"].as_str().context("reason")?;
+                let key = (n, start, end, reason.into());
+                if v["kind"] == "endpoint" {
+                    ensure!(
+                        n == self.spoken
+                            && n == self.ended + 1
+                            && start >= self.end
+                            && end > start
+                            && end - start <= 384000
+                            && self.pending.len() < 4
+                            && matches!(reason, "silence" | "finish" | "pause" | "limit"),
+                        "endpoint order"
+                    );
+                    self.pending.push_back(key);
+                    self.end = end;
+                    self.ended = n;
+                } else {
+                    ensure!(
+                        self.pending.front() == Some(&key) && v["text"].is_string(),
+                        "final order"
+                    );
+                    self.pending.pop_front();
+                }
+            }
+            _ => anyhow::bail!("invalid event"),
+        }
+        Ok(())
+    }
+    pub fn preview(&mut self, n: u64, end: u64) -> bool {
+        if n == self.spoken && n > self.ended && end > self.last_preview {
+            self.last_preview = end;
+            true
+        } else {
+            false
+        }
+    }
+}
+pub struct Transcript {
+    pub mode: Mode,
+    pub context: String,
+    pub fast: bool,
+    pub rules: Vec<Pair>,
+    pub order: Order,
+    pub held: Option<(u64, String)>,
+    settled: HashMap<u64, u64>,
+    pub lines: Vec<String>,
+    pub last: String,
+    pub blocked: bool,
+}
+impl Transcript {
+    pub fn new(mode: Mode, context: String, fast: bool, rules: Vec<Pair>) -> Self {
+        Self {
+            mode,
+            context,
+            fast,
+            rules,
+            order: Order::default(),
+            held: None,
+            settled: HashMap::new(),
+            lines: vec![],
+            last: String::new(),
+            blocked: false,
+        }
+    }
+    pub fn settle(&mut self, n: u64, frames: u64) -> Option<String> {
+        if n == 0 || n != self.order.spoken || n != self.order.ended || !matches!(frames, 23 | 47) {
+            return None;
+        }
+        if let Some((seq, t)) = &self.held
+            && *seq == n
+        {
+            if frames == 47 || !text::more(t) {
+                return self.held.take().map(|p| p.1);
+            }
+        } else if self.order.pending.iter().any(|key| key.0 == n) {
+            self.settled.insert(n, frames);
+        }
+        None
+    }
+    pub fn segment(&mut self, n: u64, reason: &str, mut raw: String) -> Option<String> {
+        let unsafe_text = raw.is_empty() || reason == "limit";
+        if raw.is_empty() {
+            raw = "[인식되지 않은 구간]".into()
+        }
+        if reason == "limit" {
+            raw.push_str(" [24초 경계 확인]")
+        }
+        if let Some((_, a)) = self.held.take() {
+            raw = text::join(&a, &raw);
+        }
+        if unsafe_text {
+            self.blocked = true;
+        }
+        let quiet = self
+            .settled
+            .remove(&n)
+            .unwrap_or(0)
+            .max(if reason == "silence" { 23 } else { 0 });
+        if self.mode == Mode::Live
+            && !unsafe_text
+            && !self.fast
+            && matches!(reason, "silence" | "pause")
+            && quiet < if text::more(&raw) { 47 } else { 23 }
+        {
+            self.held = Some((n, raw));
+            None
+        } else {
+            Some(raw)
+        }
+    }
+    pub fn deliver(
+        &mut self,
+        raw: String,
+        commit: impl FnOnce(&str, &str) -> bool,
+    ) -> Option<String> {
+        if self.mode == Mode::Draft {
+            self.lines.push(raw);
+            return None;
+        }
+        let live = self.mode == Mode::Live;
+        let polished = if live {
+            text::polish(&raw)
+        } else {
+            raw.clone()
+        };
+        if live && !self.blocked && !self.last.is_empty() {
+            let together = format!("{} {}", self.last, polished);
+            if text::restate(&together) != together {
+                if let Some(prev) = self.lines.last_mut() {
+                    *prev = text::join(prev, &raw)
+                }
+                self.blocked = true;
+                return Some(text::restate(&together));
+            }
+        }
+        let s = text::for_input(&text::spell(&polished, &self.rules));
+        if live {
+            self.lines.push(raw.clone());
+        }
+        if !self.blocked && !s.is_empty() {
+            let output = if !live {
+                format!("{s} ")
+            } else if self.last.is_empty() {
+                s.clone()
+            } else {
+                format!(" {s}")
+            };
+            if commit(&self.context, &output) {
+                self.last = s.clone()
+            } else {
+                self.blocked = true;
+            }
+        }
+        if !live && self.blocked {
+            self.lines.push(raw)
+        }
+        Some(s)
+    }
+}
+pub fn clean(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c|!c.is_control()&&!matches!(c,'\u{200b}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{feff}')).collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn live() -> Transcript {
+        Transcript::new(Mode::Live, "focus".into(), false, vec![])
+    }
+    #[test]
+    fn ordering() {
+        let mut o = Order::default();
+        let s = json!({"kind":"speech","utterance":1});
+        o.accept(&s).unwrap();
+        assert!(o.accept(&s).is_err());
+        assert!(o.preview(1, 10));
+        assert!(!o.preview(1, 5));
+        let mut e =
+            json!({"kind":"endpoint","utterance":1,"start":0,"end":10000,"end_reason":"silence"});
+        o.accept(&e).unwrap();
+        assert!(!o.preview(1, 20));
+        e["kind"] = json!("final");
+        e["text"] = json!("한 번.");
+        o.accept(&e).unwrap();
+        assert!(o.accept(&e).is_err());
+        assert!(o.complete());
+    }
+    #[test]
+    fn hold_and_commit_once() {
+        let mut t = live();
+        assert_eq!(t.segment(1, "silence", "회의는 월요일.".into()), None);
+        let combined = t
+            .segment(2, "finish", "아니 화요일로 잡아 줘.".into())
+            .unwrap();
+        t.deliver(combined, |_, s| {
+            assert_eq!(s, "회의는 화요일로 잡아 줘");
+            true
+        });
+        t.deliver(
+            "버전 v2.3.1. 값은 3.14. 괜찮아? 네! 음...".into(),
+            |_, s| {
+                assert_eq!(s, " 버전 v2.3.1 값은 3.14 괜찮아? 네! 음...");
+                true
+            },
+        );
+        t.deliver("실패".into(), |_, _| false);
+        assert!(t.blocked);
+        t.deliver("다음 문장".into(), |_, _| panic!("no retry"));
+    }
+    #[test]
+    fn settle_once() {
+        let mut t = live();
+        t.order.spoken = 1;
+        t.order.ended = 1;
+        t.segment(1, "pause", "이거 확인하고".into());
+        assert!(t.settle(1, 23).is_none());
+        assert!(t.settle(1, 47).is_some());
+        assert!(t.settle(1, 47).is_none());
+    }
+    #[test]
+    fn limit_never_types() {
+        let mut t = live();
+        let s = t.segment(1, "limit", "미완성".into()).unwrap();
+        t.deliver(s, |_, _| panic!("unsafe"));
+        assert!(t.blocked);
+    }
+}

@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 set -eu
-root=$(realpath "$(dirname "$0")/..")
-if [[ ${1:-} == --tray ]]; then
-    cd "$root"
-    exec /usr/bin/python -m stt
+cd "$(dirname "$(realpath "$0")")/.."
+mode=--tray
+if [[ ${1:-} != --tray ]]; then
+    if busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Toggle 2>/dev/null; then
+        exit 0
+    fi
+    mode=--listen
 fi
-if busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Toggle 2>/dev/null; then
-    exit 0
+if [[ -x target/release/stt && ${STT_LEGACY:-0} != 1 ]]; then
+    exec target/release/stt "$mode"
 fi
-cd "$root"
-exec /usr/bin/python -m stt --listen
+if [[ $mode == --listen ]]; then
+    exec /usr/bin/python -m stt --listen
+fi
+exec /usr/bin/python -m stt

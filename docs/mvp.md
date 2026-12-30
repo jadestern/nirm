@@ -4,6 +4,28 @@
 
 빠른 입력은 한 구간이 24초 상한에 걸리면 그 구간을 입력하지 않고 중지한다. 확정된 문장만 Fcitx5로 전달하고 Enter를 보내지 않는다. 녹음 시작 시 얻은 입력 컨텍스트와 포커스 세대를 재검증한다.
 
+## Rust 기본 실행과 검증
+
+Rust 1.100.1에서 아래 명령을 저장소 루트에서 실행한다. GPUI 0.3.0, gpui-component 1.2.0을 쓴다. 모델과 Fcitx5 준비는 [README](../README.md)를 따른다.
+
+```sh
+scripts/build-rust
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --release
+cargo run --locked --quiet --manifest-path scripts/caption-motion/Cargo.toml -- --rust > target/curves.rs
+rustfmt --edition 2024 target/curves.rs
+cmp target/curves.rs src/curves.rs
+scripts/toggle-voice --tray
+busctl --user --json=short call dev.stt.Dictation /Voice dev.stt.Dictation State
+```
+
+- `src/worker.rs`는 마이크와 PCM, 비공개 실시간 이벤트 및 공개 stt/1을 담당한다. `src/vad.rs`는 ONNX Runtime으로 Silero를 돌린다. `src/engine.rs`는 기존 공유 Python 모델 서비스에 연결한다.
+- Rust 단위 시험에서 종료 순서, 늦은 자막, 보류와 한 번만 전송, 입력 중단, 최근 10문장, 여러 문자 체계와 띄어쓰기, 문맥이 붙은 구절, 복사 시 학습 제한, 문장 끝 마침표 생략을 확인한다. 복원용 원문은 별도로 둔다.
+- 같은 합성 한국어 PCM 8건을 기본 플러그인과 `STT_LEGACY=1` 플러그인에서 전사해 8건의 결과가 일치했다. 이는 구현 간 비교다.
+- 임시 홈, 독립 D-Bus와 Xvfb 안의 Wayland 세션에서 모의 parec로 합성 한국어 PCM 4개를 시간에 맞춰 보냈다. Rust 트레이 → GPUI 자막 → Nano CPU → Fcitx5 → Qt 입력란에서 요일 정정, 이어 말하기, 추임새 제거, 사전 적용과 마침표 없는 입력 3건을 확인했다. 종료 후 창이 뜨지 않고 메뉴에서 최근 3건을 열 수 있었다. 편집기에서 단어를 바꿔 Ctrl+S로 임시 사전에 등록했다. 실물 마이크와 사용자 앱은 별도 확인 대상이다.
+- 아래 Qt 트레이와 Python 워커 전용 시험 및 지연 수치는 기존 구현의 검증 기록이다. 두 구현은 모델 서비스와 Fcitx5 애드온을 공유한다.
+
 ## 기본 모드의 실시간 자막과 입력
 
 단독 워커에서만 live를 켠다. RMS는 96ms마다, 발화 중 임시 자막은 약 512ms 간격으로 요청한다. 확정 작업이 밀리면 미리보기를 건너뛰고 대기 중인 미리보기는 최신 것으로 바꾼다. 발화 중의 빠른 추론 결과는 확정에 재사용하지 않는다. 160ms 휴지에서 사전까지 적용한 동일 구간만 캐시한다. 공개 stt/1에는 자막 이벤트가 없다.
@@ -88,6 +110,8 @@ PCM을 미리 준비해서 전송한 시점부터 단발 세션 종료까지의 
 애드온은 세션 버스 `org.fcitx.Fcitx5`의 `/stt`에서 `dev.stt.Input1`을 제공한다. `dev.stt.Dictation` 소유자만 Focus와 Commit을 사용할 수 있다. 동일 사용자의 다른 프로세스가 트레이 종료 중 해당 이름을 선점하는 것은 막지 못한다. 응답이 불명확하면 재전송하지 않는다. 음성 전사 플러그인은 이 인터페이스를 쓰지 않는다.
 
 ## 검토창 포커스
+
+GPUI 자막은 키보드 모드 none과 빈 포인터 입력 영역을 사용한다. 검토창은 메뉴에서 열면 on-demand로 편집을 받는다. 기존 Qt 구현은 다음과 같이 별도 검증한다.
 
 `scripts/build-review-layer`로 Qt 6용 모듈을 빌드한다. niri에서 검토창을 열기 전후 `niri msg focused-window`가 원래 앱을 가리키고 `niri msg layers`에서 stt-review가 처음에 none이고 클릭 시 on-demand로 전환되는지 확인한다. 직접 클릭할 때만 편집한다. 라이브러리가 없어도 최근 받아쓰기는 메뉴를 한 번 누르면 열려야 한다. 별도 초안은 검토창 열기 메뉴에서 확인한다.
 

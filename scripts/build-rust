@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/.."
+# Prefer the installed, tested toolchain without changing the user default.
+if command -v rustup >/dev/null && rustup run 1.100.1 rustc --version >/dev/null 2>&1; then
+    exec rustup run 1.100.1 cargo build --locked --release
+fi
+exec cargo build --locked --release
