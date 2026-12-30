@@ -45,7 +45,15 @@ struct Job {
     terms: Arc<V>,
     partial: bool,
 }
-type Jobs = Arc<(Mutex<VecDeque<Job>>, Condvar)>;
+enum Task {
+    Wake,
+    Decode(Job),
+}
+type Jobs = Arc<(Mutex<VecDeque<Task>>, Condvar)>;
+fn wake(jobs: &Jobs) {
+    jobs.0.lock().unwrap().push_back(Task::Wake);
+    jobs.1.notify_one();
+}
 fn decoder(mut engine: Engine, jobs: Jobs, tx: mpsc::Sender<V>) -> Result<()> {
     let mut cache = None;
     loop {
@@ -58,14 +66,19 @@ fn decoder(mut engine: Engine, jobs: Jobs, tx: mpsc::Sender<V>) -> Result<()> {
                 .0;
             ensure!(!engine.disconnected(), "disconnected");
         }
-        let Job {
+        let task = queue.pop_front().unwrap();
+        drop(queue);
+        let Task::Decode(Job {
             mut meta,
             samples,
             mic,
             terms,
             partial,
-        } = queue.pop_front().unwrap();
-        drop(queue);
+        }) = task
+        else {
+            engine.wake()?;
+            continue;
+        };
         let key = json!([meta["epoch"], meta["utterance"], meta["start"], meta["end"]]);
         let preview = meta["kind"] == "preview";
         let result = match cache.take() {
@@ -259,6 +272,7 @@ impl Worker {
                 return self.stop("device");
             };
             c.mic = Some(child);
+            wake(&self.jobs);
             c.deadline = Some(Instant::now() + Duration::from_secs(5));
         }
         Ok(())
@@ -352,10 +366,10 @@ impl Worker {
         }
         meta["kind"] = json!(if preview { "preview" } else { "final" });
         let mut q = self.jobs.0.lock().unwrap();
-        if q.back().is_some_and(|j| j.meta["kind"] == "preview") {
+        if matches!(q.back(), Some(Task::Decode(j)) if j.meta["kind"] == "preview") {
             q.pop_back();
         }
-        q.push_back(Job {
+        q.push_back(Task::Decode(Job {
             meta,
             samples: c.samples[..end - start].to_vec(),
             mic: c.from_mic,
@@ -365,7 +379,7 @@ impl Worker {
                 c.terms.clone()
             },
             partial,
-        });
+        }));
         self.jobs.1.notify_one();
         Ok(())
     }
@@ -404,6 +418,9 @@ impl Worker {
                     c.samples.drain(..c.samples.len() - c.lead * 512);
                 }
                 c.active = p >= 0.5;
+                if c.active && c.from_mic {
+                    wake(&self.jobs);
+                }
             }
             if c.active {
                 if p >= 0.35 {

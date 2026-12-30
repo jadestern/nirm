@@ -20,6 +20,7 @@ pub struct Engine {
     socket: UnixStream,
     id: u64,
     revision: u64,
+    supports_wake: bool,
 }
 pub fn runtime() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -137,6 +138,7 @@ impl Engine {
                         .as_u64()
                         .ok_or_else(|| anyhow::anyhow!("missing id"))?,
                     revision: 0,
+                    supports_wake: backend == Backend::Cuda && hello["wake"] == true,
                 });
             }
             if let Some(c) = child.as_mut() {
@@ -203,7 +205,40 @@ impl Engine {
         bail!("model startup timeout")
     }
 
+    pub fn wake(&mut self) -> Result<()> {
+        if self.supports_wake {
+            let status = self.exchange(&json!({"kind":"wake"}), &[], true, &json!({}))?;
+            if status["error"] == "cuda_restore" {
+                self.fallback()?;
+            }
+        }
+        Ok(())
+    }
+    fn fallback(&mut self) -> Result<()> {
+        ensure!(
+            self.supports_wake && std::env::var_os("STT_ENGINE").is_none(),
+            "CUDA restore failed"
+        );
+        eprintln!("STT: cannot restore CUDA, switching to ONNX CPU");
+        *self = Self::open(Backend::Cpu)?;
+        Ok(())
+    }
     pub fn infer(
+        &mut self,
+        meta: &Value,
+        samples: &[f32],
+        mic: bool,
+        terms: &Value,
+    ) -> Result<Value> {
+        let result = self.exchange(meta, samples, mic, terms)?;
+        // Only retry an explicit restore failure. Inference has not run yet.
+        if result["error"] == "cuda_restore" {
+            self.fallback()?;
+            return self.exchange(meta, samples, mic, terms);
+        }
+        Ok(result)
+    }
+    fn exchange(
         &mut self,
         meta: &Value,
         samples: &[f32],
@@ -215,7 +250,9 @@ impl Engine {
         let data =
             serde_json::to_vec(&json!({"key":key,"mic":mic,"terms":terms,"kind":meta["kind"]}))?;
         ensure!(
-            data.len() <= 65536 && (1..=384000).contains(&samples.len()),
+            data.len() <= 65536
+                && samples.len() <= 384000
+                && (samples.is_empty() == (meta["kind"] == "wake")),
             "bad inference size"
         );
         self.socket.write_all(&(data.len() as u32).to_be_bytes())?;

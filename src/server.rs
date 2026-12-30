@@ -1,5 +1,6 @@
 //! Per-user ONNX model server. Each client can have only one request in flight.
 //! The owning thread serializes inference and gives finals priority over previews.
+mod standby;
 use crate::{engine, onnx::Nano};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -74,7 +75,10 @@ fn send(s: &mut UnixStream, v: Value) -> Result<()> {
 fn client(mut s: UnixStream, id: u64, backend: engine::Backend, tx: &Sender<Event>) -> Result<()> {
     let timeout = Some(Duration::from_secs(5));
     s.set_write_timeout(timeout)?;
-    send(&mut s, json!({"engine":backend.profile(),"id":id}))?;
+    send(
+        &mut s,
+        json!({"engine":backend.profile(),"id":id,"wake":backend == engine::Backend::Cuda}),
+    )?;
     loop {
         let mut header = [0; 8];
         s.set_read_timeout(None)?;
@@ -83,10 +87,7 @@ fn client(mut s: UnixStream, id: u64, backend: engine::Backend, tx: &Sender<Even
         s.read_exact(&mut header[1..])?;
         let size = u32::from_be_bytes(header[..4].try_into()?) as usize;
         let count = u32::from_be_bytes(header[4..].try_into()?) as usize;
-        ensure!(
-            (1..=65536).contains(&size) && (1..=384000).contains(&count),
-            "bad frame"
-        );
+        ensure!((1..=65536).contains(&size) && count <= 384000, "bad frame");
         let mut bytes = vec![0; size];
         s.read_exact(&mut bytes)?;
         let fields: Value = serde_json::from_slice(&bytes)?;
@@ -95,7 +96,11 @@ fn client(mut s: UnixStream, id: u64, backend: engine::Backend, tx: &Sender<Even
             key[0] == id
                 && fields["terms"].is_object()
                 && fields["mic"].is_boolean()
-                && matches!(fields["kind"].as_str(), Some("preview" | "final")),
+                && match fields["kind"].as_str() {
+                    Some("wake") => backend == engine::Backend::Cuda && count == 0,
+                    Some("preview" | "final") => count > 0,
+                    _ => false,
+                },
             "bad request"
         );
         bytes.resize(count * 4, 0);
@@ -118,13 +123,21 @@ fn client(mut s: UnixStream, id: u64, backend: engine::Backend, tx: &Sender<Even
         send(&mut s, result)?;
     }
 }
-fn run(nano: &mut Nano, job: Job) {
+fn run(nano: &mut Nano, standby: &mut standby::Standby, job: Job) {
     let mut fd = libc::pollfd {
         fd: job.client.as_raw_fd(),
         events: libc::POLLRDHUP,
         revents: 0,
     };
     if unsafe { libc::poll(&mut fd, 1, 0) } != 0 {
+        return;
+    }
+    if !standby.wake() {
+        let _ = job.reply.send(json!({"error":"cuda_restore"}));
+        return;
+    }
+    if job.fields["kind"] == "wake" {
+        let _ = job.reply.send(json!({"awake":true}));
         return;
     }
     let response = match nano.infer(&job.samples, &job.fields["terms"]) {
@@ -176,6 +189,7 @@ pub fn serve() -> Result<()> {
             }
         }
     });
+    let mut standby = standby::Standby::new(backend == engine::Backend::Cuda);
     let mut clients = 0;
     let mut last = Instant::now();
     let mut next_id = 0;
@@ -211,10 +225,18 @@ pub fn serve() -> Result<()> {
             }
         }
         if let Some(job) = queue.pop() {
-            run(&mut nano, job)
+            run(&mut nano, &mut standby, job)
+        } else {
+            standby.idle()
         }
     }
-    fs::remove_file(path)?;
+    let cleanup = fs::remove_file(path);
+    if standby.driver_locked() {
+        // This dedicated server has no clients left. CUDA destructors block
+        // on a suspended driver, so exit without reloading the model into VRAM.
+        unsafe { libc::_exit(0) }
+    }
+    cleanup?;
     Ok(())
 }
 

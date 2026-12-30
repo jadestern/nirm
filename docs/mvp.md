@@ -27,6 +27,17 @@ busctl --user --json=short call dev.stt.Dictation /Voice dev.stt.Dictation State
 - 임시 홈, 독립 D-Bus와 Xvfb 안의 Wayland 세션에서 모의 parec로 합성 한국어 PCM 4개를 시간에 맞춰 보냈다. Rust 트레이 → GPUI 자막 → Nano CPU → Fcitx5 → Qt 입력란에서 요일 정정, 이어 말하기, 추임새 제거, 사전 적용과 마침표 없는 입력 3건을 확인했다. 종료 후 창이 뜨지 않고 메뉴에서 최근 3건을 열 수 있었다. 편집기에서 단어를 바꿔 Ctrl+S로 임시 사전에 등록했다. 실물 마이크와 사용자 앱은 별도 확인 대상이다.
 - 아래 Qt 트레이와 Python 워커 전용 시험 및 지연 수치는 기존 구현의 검증 기록이다. 두 구현은 Fcitx5 애드온을 공유한다. 모델 공유는 같은 엔진을 선택한 경우에만 가능하다.
 
+## GPU 대기 메모리
+
+`src/server/standby.rs`는 [NVIDIA CUDA 체크포인트 API](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__CHECKPOINT.html)를 공유 추론 서버 자신에게만 사용한다. 추론 큐가 비고 마지막 요청 후 기본 10초가 지나면 인식 상태를 시스템 메모리에 보존한다. 서버는 GPU를 쓸 수 없어도 소켓과 요청 처리를 유지한다. 워커는 마이크를 연 직후와 새 발화 시작 때 디코더 스레드로 복원을 요청한다. 오디오가 먼저 도착해도 추론 전에 복원한다. 복원에 실패했다는 명시적인 응답을 받았을 때만 자동 모드에서 같은 요청을 CPU로 보낸다.
+
+- `cargo test --locked --release server::standby`로 대기 시간, 중복 복원 방지, 체크포인트 미지원, 잠금 및 복원 실패 처리를 검사한다. 격리된 소켓에서 복원 실패 응답을 모의해 기본 워커가 CPU로 전환하고 다음 PCM 전사까지 처리하는지 확인했다.
+- RTX 5070 Ti에서 합성 한국어 발화 8개를 처리한 별도 서버의 VRAM은 3,080MiB였다. 대기 전환 후 `nvidia-smi --query-compute-apps=pid,used_memory --format=csv`에서 해당 PID가 사라지고 RSS는 2,512MiB에서 5,494MiB로 늘었다. 트레이 화면과 다른 프로세스의 VRAM은 별도다. 3회 복원은 315~364ms였다. 복원 요청 없이 PCM부터 보낸 한 건은 전사를 포함해 368ms였다.
+- `STT_CUDA_IDLE_SECONDS=2`로 반복 시험을 단축했다. 같은 합성 한국어 발화를 실시간으로 공급하며 상주와 대기 복원 상태를 4번씩 교대로 비교했다. 첫 수음까지 중앙값 15.25ms와 15.30ms, 첫 자막 이벤트까지 516.35ms와 515.90ms였다. 8회 모두 전사문이 같았다. 매우 짧은 말, GPU 경합과 메모리를 옮기는 도중 재시작하는 경우는 추가 지연이 있을 수 있다.
+- 기본 10초 설정의 격리된 Wayland에서도 같은 서버가 VRAM을 반환한 후 모의 오른쪽 Ctrl 누름으로 복원되는지 확인했다. 활성 중 미입력, 해제 시 한 번 입력과 조합 취소를 검증했다. 마지막 연결 종료 후 약 30초에는 대기 상태의 서버도 종료되고 소켓이 사라진다.
+
+실행 중인 트레이에 적용한 뒤 같은 추론 서버에서 초기 예열, 대기 전환, 플러그인 PCM 두 건 전사, 다시 대기 전환을 확인했다. 각 단계에서 인식 서버 VRAM은 2,706 → 0 → 2,726 → 0MiB였다. 마지막 활성 시점과 대기 시점의 RSS는 2,470MiB와 5,079MiB였다. 동일 음성의 플러그인 응답은 대기 복원을 포함한 첫 요청 480ms, 바로 이어진 두 번째 요청 34ms였다. 마이크와 달리 오디오 전체를 즉시 전달한 경우다.
+
 ## CUDA와 CPU 비교
 
 2026-12-31 Intel Core Ultra 7 265K(논리 CPU 20개)와 GeForce RTX 5070 Ti에서 같은 Nano ONNX FP32 모델과 Rust 전사 코드를 시험했다. GPU는 ONNX Runtime 1.32.0 CUDA, cuDNN 9.29.0.40을 썼다. TF32를 끄고 인코더 출력과 디코더 캐시를 GPU에 유지했다. Silero, 특징 추출, 토큰 선택과 용어 가중치 계산은 CPU에 남겼다.
@@ -124,7 +135,7 @@ P95는 오름차순에서 95% 순위를 올림해 선택했다. 측정값은 이
 
 `.venv/bin/python -m unittest stt.test_inference`로 모의 모델과 실제 Unix 소켓에서 동일 세대·다른 어휘, 한 연결만 종료, 헤더 크기, 버전 충돌, 우선순위와 유휴 해제를 확인한다. 실제 모델은 같은 런타임에서 두 클라이언트를 시작해 CUDA의 `asr-cuda.sock`, CPU ONNX의 `asr-onnx.sock` 또는 PyTorch의 `asr.sock`에서 `SO_PEERCRED` PID와 초기 엔진 정보가 일치하는지 확인한다. `device=cuda` 또는 `device=cpu`, `dtype=fp32`, Nano 모델 ID를 기대한다. 한쪽을 닫고 나머지 연결로 PCM을 전사한 다음 마지막 종료 후 약 30초에 소켓과 프로세스가 사라지는지 확인한다.
 
-추론 소켓은 `$XDG_RUNTIME_DIR/stt-<uid>` 아래에 둔다. 런타임 변수가 없는 PCM 실행은 `/tmp/stt-<uid>`를 사용한다. 사용자 전용 디렉터리와 양쪽 소켓 UID를 확인한다. 동일 UID의 다른 프로그램은 신뢰 경계 안에 있다. 동시 실행 시 같은 런타임 경로가 필요하다. 부모의 GPU 지정과 무관하게 추론 자식은 GPU를 숨기고 OMP와 MKL을 6스레드로 설정한다.
+추론 소켓은 `$XDG_RUNTIME_DIR/stt-<uid>` 아래에 둔다. 런타임 변수가 없는 PCM 실행은 `/tmp/stt-<uid>`를 사용한다. 사용자 전용 디렉터리와 양쪽 소켓 UID를 확인한다. 동일 UID의 다른 프로그램은 신뢰 경계 안에 있다. 동시 실행 시 같은 런타임 경로가 필요하다. CPU 서버에서는 GPU를 숨기고 OMP와 MKL을 6스레드로 설정한다. CUDA 서버는 부모의 GPU 지정을 유지한다.
 
 ## 단독 초안 종료
 

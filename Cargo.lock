@@ -5731,6 +5731,7 @@ dependencies = [
  "gpui_platform",
  "ksni",
  "libc",
+ "libloading 0.9.1",
  "ort",
  "rand_mt",
  "realfft",
