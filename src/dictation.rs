@@ -78,8 +78,7 @@ pub struct Transcript {
     settled: HashMap<u64, u64>,
     pub lines: Vec<String>,
     pub last: String,
-    // Payload before transport, including an attempt rejected by Fcitx.
-    pub replay: Option<String>,
+    pub multiline_failed: bool,
     pub blocked: bool,
 }
 impl Transcript {
@@ -95,7 +94,7 @@ impl Transcript {
             settled: HashMap::new(),
             lines: vec![],
             last: String::new(),
-            replay: None,
+            multiline_failed: false,
             blocked: false,
         }
     }
@@ -170,8 +169,8 @@ impl Transcript {
         if result.is_empty() {
             return None;
         }
-        self.replay = Some(result.clone());
         if !commit(&self.context, &result) {
+            self.multiline_failed = result.contains('\n');
             self.blocked = true;
             return None;
         }
@@ -211,7 +210,6 @@ impl Transcript {
                 if let Some(prev) = self.lines.last_mut() {
                     *prev = text::join(prev, &raw)
                 }
-                self.replay = None;
                 self.blocked = true;
                 return Some(text::restate(&together));
             }
@@ -230,9 +228,6 @@ impl Transcript {
             } else {
                 format!(" {s}")
             };
-            if live {
-                self.replay = Some(s.clone());
-            }
             if commit(&self.context, &output) {
                 self.last = if expanded.is_some() {
                     raw.clone()
@@ -240,6 +235,7 @@ impl Transcript {
                     s.clone()
                 }
             } else {
+                self.multiline_failed = output.contains('\n');
                 self.blocked = true;
             }
         }
@@ -286,21 +282,6 @@ mod tests {
         t.commit_press(|_, _| panic!("blocked"));
     }
     #[test]
-    fn rejected_press_retains_exact_attempt() {
-        let mut t = Transcript::new(
-            Mode::Push,
-            String::new(),
-            false,
-            text::rules("PTS => TTS").unwrap(),
-        );
-        t.lines = vec!["음, PTS.".into(), "확인해.".into()];
-        assert!(t.commit_press(|_, _| false).is_none());
-        assert_eq!(t.replay.as_deref(), Some("TTS 확인해"));
-        let mut quick = Transcript::new(Mode::Quick, "".into(), false, vec![]);
-        quick.deliver("기록 금지".into(), |_, _| false);
-        assert!(quick.replay.is_none());
-    }
-    #[test]
     fn snippets_only_expand_complete_commits() {
         use crate::snippets::Snippet;
         let mut t = live();
@@ -318,7 +299,6 @@ mod tests {
             .unwrap();
         assert_eq!(sent, "PTS.\n확인해.");
         assert!(!caption.contains("PTS"));
-        assert_eq!(t.replay.as_deref(), Some(sent.as_str()));
         t.deliver("리뷰 양식 확인해".into(), |_, s| {
             assert_eq!(s, " 리뷰 양식 확인해");
             true
@@ -330,8 +310,7 @@ mod tests {
             assert_eq!(s, sent);
             false
         });
-        assert_eq!(push.replay.as_deref(), Some(sent.as_str()));
-        assert!(push.blocked);
+        assert!(push.blocked && push.multiline_failed);
         push.commit_press(|_, _| panic!());
     }
     #[test]
@@ -372,7 +351,6 @@ mod tests {
         );
         t.deliver("실패".into(), |_, _| false);
         assert!(t.blocked);
-        assert_eq!(t.replay.as_deref(), Some("실패"));
         t.deliver("다음 문장".into(), |_, _| panic!("no retry"));
     }
     #[test]
