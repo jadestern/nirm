@@ -74,7 +74,7 @@ busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Stop
 
 ### Nano ONNX 준비
 
-전사는 Cohere Transcribe 2 Nano를 FP32로 실행한다. CPU는 6스레드로 처리한다. NVIDIA CUDA를 활성화하면 인코더와 디코더를 GPU에서 실행한다. Rust가 특징 추출, 한국어 디코딩, 개인 용어 가중치와 모델 공유를 담당한다. Nano와 Silero는 로컬 ONNX Runtime을 사용한다. GPUI는 그래픽 장치로 화면을 그린다. 기본 전사 중 Python과 LibTorch는 로드하지 않는다. Fcitx5 입력에는 기존 C++ 애드온이 필요하다.
+전사는 Cohere Transcribe 2 Nano를 사용한다. 새 설치의 CPU 기본값은 FP32 6스레드다. 이 PC에서는 인코더를 FP32로 유지하고 디코더의 행렬 연산만 동적으로 INT8 양자화했다. NVIDIA CUDA를 활성화하면 인코더와 디코더를 GPU에서 실행한다. Rust가 특징 추출, 한국어 디코딩, 개인 용어 가중치와 모델 공유를 담당한다. Nano와 Silero는 로컬 ONNX Runtime을 사용한다. GPUI는 그래픽 장치로 화면을 그린다. 기본 전사 중 Python과 LibTorch는 로드하지 않는다. Fcitx5 입력에는 기존 C++ 애드온이 필요하다.
 
 아래는 새 환경에서 모델을 한 번 변환하고 확인하는 절차다. 설치와 최초 모델 다운로드에만 인터넷이 필요하다. 기존 Python 환경과 모델 캐시가 있으면 `onnx` 설치부터 진행한다. 변환할 때 약 1.8GiB의 디스크 공간이 추가로 필요하다. 이미 변환한 디렉터리는 덮어쓰지 않는다.
 
@@ -100,9 +100,23 @@ STT_ENGINE=onnx scripts/stt-plugin </dev/null
 - 복귀할 때는 가상환경과 원본 모델 캐시를 유지한 상태에서 `rm models/nano-onnx/enabled` 후 재시작한다. 표시 파일이 없는 기존 설치에서는 Rust가 기존 PyTorch 추론 서비스에 연결한다.
 - `STT_LEGACY=1`은 트레이와 워커까지 기존 Python 구현으로 실행한다. 두 추론 엔진을 동시에 선택한 클라이언트가 있으면 각 엔진이 메모리를 별도로 사용한다.
 
+### CPU 설정과 디코더 양자화
+
+`models/nano-onnx/cpu.json`은 이 PC에서만 쓰는 CPU 설정이다. `threads`는 1~64 사이 정수로 인코더와 디코더 각각의 연산 스레드 수를 지정한다. `int8_decoder`는 생략하면 꺼진다. CUDA에는 적용하지 않는다. CPU와 발화에 따라 속도와 전사 내용이 달라질 수 있다. [비교 결과](docs/mvp.md#cpu-전용-기본-설정-확인)를 확인하고 별도로 시험한다.
+
+아래 명령은 위 ONNX 변환 환경에서 원본을 유지한 채 디코더 파일을 만들고 이 PC의 설정을 재현한다. 양자화 파일 생성에만 Python이 필요하다. 기존 설정을 바꾸기 전에 트레이와 플러그인을 모두 종료하고 마지막 연결 해제 후 약 30초 동안 공유 서버가 종료될 때까지 기다린다.
+
+```sh
+.venv/bin/python scripts/quantize-decoder.py
+printf '%s\n' '{"threads":6,"int8_decoder":true}' > models/nano-onnx/cpu.json
+STT_ENGINE=onnx scripts/stt-plugin </dev/null
+```
+
+`ready`를 확인하고 트레이를 실행한다. 잘못된 설정이나 누락된 INT8 파일은 시작 오류로 처리한다. 기존 FP32 6스레드로 돌아가려면 같은 종료 절차 후 `models/nano-onnx/cpu.json`을 디렉터리 밖으로 옮기고 다시 실행한다.
+
 ### NVIDIA GPU 사용
 
-이 PC의 기본 음성 인식은 ONNX CPU 6스레드다. `models/nano-onnx/enabled`만 활성화했고 CUDA 런타임은 선택 사항으로 남겨 두었다. GPU를 추가로 사용하려는 새 설치에는 위의 CPU용 ONNX 모델과 `enabled` 파일, NVIDIA 드라이버와 CUDA 13 라이브러리가 필요하다. 아래 명령은 저장소 안에 ONNX Runtime GPU와 cuDNN을 준비한다. 기존 가상환경과 시스템 설정은 바꾸지 않는다.
+이 PC의 기본 음성 인식은 ONNX CPU 6스레드다. `models/nano-onnx/enabled`를 활성화했고 CUDA 런타임은 선택 사항으로 남겨 두었다. GPU를 추가로 사용하려는 새 설치에는 위의 CPU용 ONNX 모델과 `enabled` 파일, NVIDIA 드라이버와 CUDA 13 라이브러리가 필요하다. 아래 명령은 저장소 안에 ONNX Runtime GPU와 cuDNN을 준비한다. 기존 가상환경과 시스템 설정은 바꾸지 않는다.
 
 ```sh
 scripts/prepare-cuda

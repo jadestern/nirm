@@ -1,4 +1,5 @@
 //! Shared Nano model protocol. Isolate A/B and rollback engines by socket and lock.
+use crate::onnx::{CpuConfig, MODEL};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -47,7 +48,7 @@ pub enum Backend {
 }
 impl Backend {
     pub fn selected() -> Result<Self> {
-        let dir = std::path::Path::new(crate::onnx::MODEL);
+        let dir = std::path::Path::new(MODEL);
         match std::env::var("STT_ENGINE").as_deref() {
             Ok("cuda") => Ok(Self::Cuda),
             Ok("onnx") => Ok(Self::Cpu),
@@ -76,13 +77,24 @@ impl Backend {
             Self::Cuda => "cuda.lock",
         }
     }
-    pub fn profile(self) -> Value {
+    pub fn cpu_config(self) -> Result<Option<CpuConfig>> {
+        (self == Self::Cpu)
+            .then(|| CpuConfig::load(std::path::Path::new(MODEL)))
+            .transpose()
+    }
+    pub fn profile(self, cpu: Option<CpuConfig>) -> Value {
         let mut v = json!({"protocol":1,"model":"CohereLabs/cohere-transcribe-2.0-nano","revision":crate::onnx::REVISION,"device":"cpu","dtype":"fp32"});
         if self != Self::Torch {
             v["backend"] = json!("onnx-v1");
         }
         if self == Self::Cuda {
             v["device"] = json!("cuda");
+        }
+        if let Some(config) = cpu {
+            v["threads"] = json!(config.threads);
+            if config.int8_decoder {
+                v["dtype"] = json!("fp32-encoder-int8-decoder");
+            }
         }
         v
     }
@@ -116,6 +128,8 @@ impl Engine {
         let uid = unsafe { libc::getuid() };
         let dir = private_dir()?;
 
+        let cpu = backend.cpu_config()?;
+        let threads = cpu.map_or(6, |c| c.threads).to_string();
         let path = dir.join(backend.socket());
         let mut child = None;
         let start = Instant::now();
@@ -126,7 +140,10 @@ impl Engine {
                 socket.set_read_timeout(Some(Duration::from_secs(30)))?;
                 socket.set_write_timeout(Some(Duration::from_secs(5)))?;
                 let hello = receive(&mut socket)?;
-                ensure!(hello["engine"] == backend.profile(), "incompatible engine");
+                ensure!(
+                    hello["engine"] == backend.profile(cpu),
+                    "incompatible engine"
+                );
                 if let Some(mut c) = child.take() {
                     thread::spawn(move || {
                         let _ = std::process::Child::wait(&mut c);
@@ -156,9 +173,7 @@ impl Engine {
                         let mut c = Command::new(std::env::current_exe()?);
                         c.arg("--onnx-server");
                         if backend == Backend::Cuda {
-                            let dir = std::path::Path::new(crate::onnx::MODEL)
-                                .join("cuda")
-                                .canonicalize()?;
+                            let dir = std::path::Path::new(MODEL).join("cuda").canonicalize()?;
                             let mut paths = vec![dir];
                             if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
                                 paths.extend(std::env::split_paths(&old));
@@ -181,8 +196,8 @@ impl Engine {
                         .envs([
                             ("HF_HUB_OFFLINE", "1"),
                             ("PYTHONPATH", ""),
-                            ("OMP_NUM_THREADS", "6"),
-                            ("MKL_NUM_THREADS", "6"),
+                            ("OMP_NUM_THREADS", threads.as_str()),
+                            ("MKL_NUM_THREADS", threads.as_str()),
                             ("HF_HUB_DISABLE_PROGRESS_BARS", "1"),
                         ])
                         .stdin(Stdio::null())
@@ -280,14 +295,38 @@ mod tests {
     use super::Backend::*;
 
     #[test]
+    fn model_identity_tracks_cpu_options() {
+        let config = super::CpuConfig {
+            threads: 6,
+            int8_decoder: true,
+        };
+        let mixed = Cpu.profile(Some(config));
+        assert_eq!(mixed["threads"], 6);
+        assert_ne!(
+            mixed,
+            Cpu.profile(Some(super::CpuConfig {
+                int8_decoder: false,
+                ..config
+            }))
+        );
+        assert_ne!(
+            mixed,
+            Cpu.profile(Some(super::CpuConfig {
+                threads: 8,
+                ..config
+            }))
+        );
+    }
+
+    #[test]
     fn device_selection_never_reuses_a_different_engine() {
         for (a, b) in [(Cpu, Cuda), (Torch, Cuda), (Torch, Cpu)] {
             assert_ne!(a.lock(), b.lock());
             assert_ne!(a.socket(), b.socket());
-            assert_ne!(a.profile(), b.profile());
+            assert_ne!(a.profile(None), b.profile(None));
         }
-        assert_eq!(Cuda.profile()["device"], "cuda");
-        assert_eq!(Cpu.profile()["device"], "cpu");
-        assert_eq!(Cuda.profile()["dtype"], Cpu.profile()["dtype"]);
+        assert_eq!(Cuda.profile(None)["device"], "cuda");
+        assert_eq!(Cpu.profile(None)["device"], "cpu");
+        assert_eq!(Cuda.profile(None)["dtype"], Cpu.profile(None)["dtype"]);
     }
 }

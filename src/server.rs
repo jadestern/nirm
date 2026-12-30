@@ -72,12 +72,18 @@ fn send(s: &mut UnixStream, v: Value) -> Result<()> {
     s.write_all(&json)?;
     Ok(())
 }
-fn client(mut s: UnixStream, id: u64, backend: engine::Backend, tx: &Sender<Event>) -> Result<()> {
+fn client(
+    mut s: UnixStream,
+    id: u64,
+    backend: engine::Backend,
+    cpu: Option<crate::onnx::CpuConfig>,
+    tx: &Sender<Event>,
+) -> Result<()> {
     let timeout = Some(Duration::from_secs(5));
     s.set_write_timeout(timeout)?;
     send(
         &mut s,
-        json!({"engine":backend.profile(),"id":id,"wake":backend == engine::Backend::Cuda}),
+        json!({"engine":backend.profile(cpu),"id":id,"wake":backend == engine::Backend::Cuda}),
     )?;
     loop {
         let mut header = [0; 8];
@@ -170,7 +176,8 @@ pub fn serve() -> Result<()> {
     unsafe {
         libc::umask(0o077);
     }
-    let mut nano = Nano::load(backend == engine::Backend::Cuda)?;
+    let cpu = backend.cpu_config()?;
+    let mut nano = Nano::load(cpu)?;
     nano.infer(&[0.; 16000], &json!({}))?;
     let path = dir.join(backend.socket());
     if path.exists() {
@@ -211,7 +218,7 @@ pub fn serve() -> Result<()> {
                         next_id += 1;
                         let tx = tx.clone();
                         thread::spawn(move || {
-                            let _ = client(s, next_id, backend, &tx);
+                            let _ = client(s, next_id, backend, cpu, &tx);
                             let _ = tx.send(Event::Closed);
                         });
                     }

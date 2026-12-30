@@ -1,4 +1,4 @@
-//! FP32 Cohere Transcribe 2 Nano. All decoding state is request-local.
+//! Cohere Transcribe 2 Nano. All decoding state is request-local.
 mod features;
 mod search;
 use anyhow::{Result, anyhow, ensure};
@@ -22,6 +22,40 @@ const PROMPT: [u32; 6] = [13764, 7, 4, 5, 221, 110];
 const EOS: u32 = 3;
 const LIMIT: usize = 256;
 
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CpuConfig {
+    pub threads: usize,
+    #[serde(default)]
+    pub int8_decoder: bool,
+}
+
+impl CpuConfig {
+    pub fn load(dir: &Path) -> Result<Self> {
+        match std::fs::read(dir.join("cpu.json")) {
+            Ok(data) => {
+                let config: Self = serde_json::from_slice(&data)?;
+                ensure!(
+                    (1..=64).contains(&config.threads),
+                    "CPU threads must be in 1..=64"
+                );
+                if config.int8_decoder {
+                    ensure!(
+                        dir.join("decoder.int8.onnx").is_file(),
+                        "INT8 decoder missing"
+                    );
+                }
+                Ok(config)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                threads: 6,
+                int8_decoder: false,
+            }),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
 pub struct Nano {
     cuda: bool,
     features: features::Features,
@@ -30,7 +64,8 @@ pub struct Nano {
     decoder: Session,
 }
 impl Nano {
-    pub fn load(cuda: bool) -> Result<Self> {
+    pub fn load(cpu: Option<CpuConfig>) -> Result<Self> {
+        let cuda = cpu.is_none();
         let dir = Path::new(MODEL);
         ensure!(
             std::fs::read_to_string(dir.join("revision"))?.trim() == REVISION,
@@ -47,7 +82,7 @@ impl Nano {
         .build()?;
         let session = |name: &str| -> Result<Session> {
             let builder = Session::builder(&env)?
-                .with_intra_threads(if cuda { 1 } else { 6 })
+                .with_intra_threads(cpu.map_or(1, |c| c.threads))
                 .map_err(|e| anyhow!("{e}"))?
                 .with_inter_threads(1)
                 .map_err(|e| anyhow!("{e}"))?
@@ -78,7 +113,11 @@ impl Nano {
             features: features::Features::load(dir)?,
             tokenizer,
             encoder: session("encoder.onnx")?,
-            decoder: session("decoder.onnx")?,
+            decoder: session(if cpu.is_some_and(|c| c.int8_decoder) {
+                "decoder.int8.onnx"
+            } else {
+                "decoder.onnx"
+            })?,
         })
     }
 
@@ -204,6 +243,30 @@ fn boundary(pcm: &[f32]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cpu_profile_is_explicit_and_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("cpu.json");
+        let default = CpuConfig::load(root).unwrap();
+        assert_eq!(default.threads, 6);
+        assert!(!default.int8_decoder);
+        for invalid in [
+            r#"{"threads":0}"#,
+            r#"{"threads":65}"#,
+            r#"{"threads":8,"unknown":true}"#,
+            r#"{"threads":8,"int8_decoder":true}"#,
+        ] {
+            std::fs::write(&file, invalid).unwrap();
+            assert!(CpuConfig::load(root).is_err());
+        }
+        std::fs::write(&file, r#"{"threads":8}"#).unwrap();
+        assert_eq!(CpuConfig::load(root).unwrap().threads, 8);
+        std::fs::write(root.join("decoder.int8.onnx"), []).unwrap();
+        std::fs::write(&file, r#"{"threads":6,"int8_decoder":true}"#).unwrap();
+        assert!(CpuConfig::load(root).unwrap().int8_decoder);
+    }
+
     #[test]
     fn incomplete_transcripts_never_escape() {
         assert!(!complete(&[]));

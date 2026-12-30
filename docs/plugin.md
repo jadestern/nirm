@@ -16,7 +16,7 @@
 - `wait_for_silence: true`를 지정하면 전환 중 발화를 버린다. 연속 10프레임(320ms) 무음 뒤 첫 프레임부터 listening과 샘플 번호를 시작한다. 마이크에서 5초 안에 준비되지 않으면 중단한다. 기본값은 false다.
 - listening은 첫 PCM, speech는 발성 시작, endpoint는 구간 종료다. final의 text만 사용한다. utterance는 세션 내 발화 ID, start와 end는 16kHz 샘플 인덱스 반개구간이다. end_reason은 silence 또는 limit이다. single은 상한에 잘리면 입력 없이 error로 끝난다.
 - 호스트가 `{"op":"stop","epoch":1}`을 보내면 남은 추론 결과를 무효화하고 stopped를 보낸다. single은 자동으로 끝난다. error 발생 시 code를 확인한다. 잘못된 명령은 수음 중이면 안전을 위해 세션을 종료한다. 장치가 없는 환경에서는 pcm만 사용한다.
-- 실패·무음·첫 발화 대기 제한은 호스트에서도 처리한다. 종료 시 stdin을 닫는다. stdout은 지속적으로 읽고 호스트에서 시간 제한을 둔다. 연결 중에는 같은 엔진을 쓰는 클라이언트가 Nano를 공유한다. CUDA 대기 복원 후 첫 PCM 요청에는 복원 지연이 추가된다. 지연에 민감한 PCM 전용 환경에서는 서버 시작 시 `STT_CUDA_IDLE_SECONDS=0`으로 상주시킬 수 있다. 전사는 로컬 ONNX FP32로 처리한다. `STT_ENGINE=onnx`는 CPU 6스레드, `STT_ENGINE=cuda`는 NVIDIA GPU를 사용한다. [기본값 설정](../README.md#nvidia-gpu-사용)을 참고한다.
+- 실패·무음·첫 발화 대기 제한은 호스트에서도 처리한다. 종료 시 stdin을 닫는다. stdout은 지속적으로 읽고 호스트에서 시간 제한을 둔다. 연결 중에는 같은 엔진을 쓰는 클라이언트가 Nano를 공유한다. CUDA 대기 복원 후 첫 PCM 요청에는 복원 지연이 추가된다. 지연에 민감한 PCM 전용 환경에서는 서버 시작 시 `STT_CUDA_IDLE_SECONDS=0`으로 상주시킬 수 있다. 전사는 로컬 ONNX로 처리한다. `STT_ENGINE=onnx`는 [CPU 설정](../README.md#cpu-설정과-디코더-양자화)을 따른다. 이 PC에서는 6스레드로 디코더에만 동적 INT8을 쓴다. `STT_ENGINE=cuda`는 NVIDIA GPU에서 FP32를 사용한다. [기본값 설정](../README.md#nvidia-gpu-사용)을 참고한다.
 
 ## 파일이나 다른 앱의 오디오
 

@@ -4,7 +4,7 @@
 
 ## 다음 세션에서 먼저 할 일
 
-작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 이 PC는 **CPU 전용**으로 Cohere Transcribe 2 Nano ONNX FP32를 6스레드에서 실행한다. `models/nano-onnx/enabled`는 유지하고 `models/nano-onnx/cuda/enabled`는 제거했다. 트레이와 플러그인은 환경 변수 없이 CPU를 선택한다. 화면은 GPUI로 그린다. [CUDA 실행](../README.md#nvidia-gpu-사용)은 선택 사항이다. 새 설치에는 [모델 변환](../README.md#nano-onnx-준비)이 필요하다. 기존 엔진은 `STT_ENGINE=torch`로 비교한다.
+작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 이 PC는 **CPU 전용**으로 Cohere Transcribe 2 Nano ONNX를 6스레드에서 실행한다. [CPU 설정](../README.md#cpu-설정과-디코더-양자화)은 인코더 FP32, 디코더 동적 INT8이다. 로컬 파일 `cpu.json`과 `decoder.int8.onnx`는 Git에서 제외한다. `models/nano-onnx/enabled`는 유지하고 `models/nano-onnx/cuda/enabled`는 제거했다. 트레이와 플러그인은 환경 변수 없이 CPU를 선택한다. 화면은 GPUI로 그린다. [CUDA 실행](../README.md#nvidia-gpu-사용)은 선택 사항이다. 새 설치에는 [모델 변환](../README.md#nano-onnx-준비)이 필요하다. 기존 엔진은 `STT_ENGINE=torch`로 비교한다.
 
 가장 먼저 **오른쪽 Ctrl 누름 → 실물 마이크 → 실시간 자막 → 키 해제 → 정리한 문장을 Codex에 한 번 입력 → 트레이에서 최근 받아쓰기 검토**를 한 번에 검증할 것. 각 부분은 시험했으나 최신 코드로 전체 흐름을 실측하지 않았다. 현재 사용자가 검토창을 편집하고 있을 수 있다. 상태 확인 전 트레이를 종료하지 않는다.
 
@@ -42,7 +42,9 @@ Fcitx5 애드온을 변경하면 `scripts/build-fcitx5`와 `scripts/test-fcitx5`
 
 ## 검증 결과와 남은 확인
 
-1. [GPU 전환 시험](mvp.md#cuda와-cpu-비교)에서 개인 용어 적용 시 추론 중앙값이 358ms에서 59ms로 줄었고 전사문은 같았다. [ONNX 비교](mvp.md#nano-onnx-전환-검증)에서 한국어 380건의 전사문과 개인 용어 효과가 일치했다. 개인 용어를 적용한 추론 중앙값은 571ms에서 370ms로 줄었다. Rust 시험 25개와 PCM 통합 시험 2개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
+1. [CPU 최적화 시험](mvp.md#cpu-전용-기본-설정-확인)에서 한국어 380건의 정규화 문자 오류율은 4.54%에서 4.50%로 변했다. 개인 용어 적용 44쌍의 중앙값은 352→253ms였다. 모의 해제 후 완료 중앙값은 217→157ms였다. Rust 27건과 PCM 2건, Python 97건을 통과했다.
+
+   이전 FP32 시험 기록도 남겨 둔다. [GPU 전환 시험](mvp.md#cuda와-cpu-비교)에서 개인 용어 적용 시 추론 중앙값이 358ms에서 59ms로 줄었고 전사문은 같았다. [ONNX 비교](mvp.md#nano-onnx-전환-검증)에서 한국어 380건의 전사문과 개인 용어 효과가 일치했다. 개인 용어를 적용한 추론 중앙값은 571ms에서 370ms로 줄었다. Rust 시험 25개와 PCM 통합 시험 2개, 기존 Python 시험 97개 통과. 같은 PCM 8건의 기존·Rust 전사 결과가 일치했다. 합성 한국어 음성으로 실제 Nano, 자막과 Fcitx5를 거쳐 Qt에 입력했다. 긴 반복 음성이 차단된 사례는 [실측 기록](mvp.md)을 참고한다. 격리 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 한영 입력을 확인했다. Electron에서는 다른 창으로 이동한 뒤 이전 컨텍스트 거부와 HTML·텍스트 클립보드 보존도 확인했다.
 2. 실제 Codex 입력창에 Fcitx5로 테스트 문구를 넣고 화면에서 확인했다. 당시 두 번째 테스트는 토글 스크립트와 고정 문구를 사용했다. 물리 단축키와 실제 음성의 통합 시험은 아니다. 실제 입력 시험 시 기존 초안 보존, Enter 금지.
 3. 격리된 Wayland에서 실시간 자막은 키보드와 포인터 입력 없이 표시됐다. 최근 3문장 검토 레이어를 클릭한 뒤 편집하고 Ctrl+S로 임시 사전에 저장했다. 실제 사용자 환경에서는 검토창을 닫은 다음 원래 앱에 연속 입력되는지 추가 확인한다.
 4. Codex에서 주변 문장을 제공하지 않아 앞서 전송한 텍스트를 안전하게 대조하기 어렵다. Fcitx5가 요청을 수락해도 앱의 실제 반영까지 보장하지 않는다. 한 앱이 여러 입력란에 같은 컨텍스트를 쓰면 포커스 이동을 놓칠 수 있다. 터미널과 개별 웹 편집기 호환성은 미확인이다.
