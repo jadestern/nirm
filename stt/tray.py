@@ -1,5 +1,7 @@
 """Tray-only dictation. System Qt frontend, isolated CUDA worker."""
 
+from collections import deque
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -158,10 +160,60 @@ def microphone(color, muted=False):
     return QIcon(pix)
 
 
+class TranscriptOrder:
+    """Check one continuous session before anything can reach the clipboard."""
+
+    def __init__(self):
+        self.spoken = self.ended = self.last_end = 0
+        self.pending = deque()
+        self.delivered = {}
+
+    def accept(self, event):
+        kind, seq = event["kind"], event["utterance"]
+        if type(seq) is not int:
+            raise ValueError
+        if kind == "speech":
+            if self.spoken != self.ended or seq != self.spoken + 1:
+                raise ValueError
+            self.spoken = seq
+            return False
+
+        start, end, reason = event["start"], event["end"], event["end_reason"]
+        if type(start) is not int or type(end) is not int:
+            raise ValueError
+        key = (seq, start, end, reason)
+        if kind == "endpoint":
+            if (
+                seq != self.spoken
+                or seq != self.ended + 1
+                or start < self.last_end
+                or not 0 < end - start <= 384000
+                or len(self.pending) >= 4
+                or reason != "silence"
+            ):
+                raise ValueError
+            self.ended, self.last_end = seq, end
+            self.pending.append(key)
+            return False
+
+        if kind != "final" or not isinstance(event["text"], str):
+            raise ValueError
+        # Do not retain the transcript for the lifetime of a listening session.
+        signature = (key, sha256(event["text"].encode()).digest())
+        if self.delivered.get(seq) == signature:
+            return False
+        if not self.pending or self.pending[0] != key:
+            raise ValueError
+        self.pending.popleft()
+        self.delivered[seq] = signature
+        return True
+
+
 class VoiceTray(QSystemTrayIcon):
     def __init__(self):
         super().__init__()
         self.epoch = self.serial = 0
+        self.order = None
         self.closing = False
         self.loading = True
         self.start_listening = "--listen" in sys.argv
@@ -248,9 +300,11 @@ class VoiceTray(QSystemTrayIcon):
         if self.epoch:
             request = dict(op="stop", epoch=self.epoch)
             self.epoch = 0
+            self.order = None
         else:
             self.serial += 1
             self.epoch = self.serial
+            self.order = TranscriptOrder()
             request = dict(
                 op="start",
                 source="mic",
@@ -276,23 +330,38 @@ class VoiceTray(QSystemTrayIcon):
 
     def receive(self):
         while self.worker.canReadLine():
-            event = json.loads(bytes(self.worker.readLine()))
-            kind = event["kind"]
-            if kind == "ready":
-                self.loading = False
-                self.idle()
-                if self.start_listening:
-                    self.toggle()
-            elif kind == "error" and event["epoch"] == self.epoch:
-                if self.epoch:
-                    self.toggle()
+            try:
+                line = bytes(self.worker.readLine())
+                if len(line) > 65536:
+                    raise ValueError
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError
+                kind = event["kind"]
+                if kind == "ready":
+                    if (
+                        not self.loading
+                        or event["version"] != 1
+                        or event["rate"] != 16000
+                    ):
+                        raise ValueError
+                    self.loading = False
+                    self.idle()
+                    if self.start_listening:
+                        self.toggle()
+                elif type(event["epoch"]) is not int:
+                    raise ValueError
+                elif not self.epoch or event["epoch"] != self.epoch:
+                    continue
+                elif kind == "listening":
+                    self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
+                elif kind in ("error", "stopped"):
+                    raise ValueError
+                elif self.order.accept(event):
+                    self.deliver(event)
+            except (ValueError, TypeError, KeyError):
+                self.stop_dictation()
                 self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
-            elif not self.epoch or event["epoch"] != self.epoch:
-                continue
-            elif kind == "listening":
-                self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
-            elif kind == "final":
-                self.deliver(event)
 
     def deliver(self, event):
         text = single_line(event["text"]).rstrip(".").rstrip()
@@ -309,6 +378,7 @@ class VoiceTray(QSystemTrayIcon):
     def failed(self, *_):
         if not self.closing and self.switch.text() != "인식 중단":
             self.epoch = 0
+            self.order = None
             self.switch.setEnabled(False)
             self.switch.setText("인식 중단")
             self.status("인식 중단 · 앱을 다시 실행하세요", "#fa736b", True)
