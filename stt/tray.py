@@ -694,12 +694,15 @@ class VoiceTray(QSystemTrayIcon):
             else:
                 result = formatting.spelling(cleaned, self.rules)
                 try:
-                    commit_text(self.context, (" " if self.sent else "") + result)
+                    commit_text(
+                        self.context,
+                        (" " if self.sent else "") + formatting.for_input(result),
+                    )
                 except OSError:
                     self.blocked = "Fcitx5 입력 확인 실패 · 원래 입력창을 확인한 뒤 필요하면 복사하세요."
                 else:
                     self.sent.append(result)
-                    self.caption_result(result)
+                    self.caption_result(formatting.for_input(result))
                     return
         self.caption_result(text)
 
@@ -715,7 +718,7 @@ class VoiceTray(QSystemTrayIcon):
                 self.caption.display("입력 요청 완료", text, fade=True)
 
     def deliver(self, event):
-        text = single_line(event["text"]).rstrip(".").rstrip()
+        text = formatting.for_input(single_line(event["text"]))
         if not text:
             return
         if QApplication.activeWindow() is not None or self.menu.isVisible():

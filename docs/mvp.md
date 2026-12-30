@@ -100,3 +100,5 @@ PCM을 미리 준비해서 전송한 시점부터 단발 세션 종료까지의 
 한글 표기 교체와 띄어쓰기 변경, 복사 시 미저장을 `test_hangul_edits_and_spacing_require_explicit_registration`으로 검증한다. 한글끼리 바꾸는 경우에는 조사까지 임의로 잘라내지 않는다.
 
 `test_explicit_edits_are_script_independent`는 서로 다른 문자 체계, 한 글자, 기호가 포함된 기술명, 숫자 변경 제외를 검사한다. 복사 시 자동 등록 조건은 별도로 유지한다.
+
+`test_sentence_stops_only_removed_for_input`에서 자동 입력 시 마침표 생략과 숫자·버전·줄임표 보존을 확인한다.

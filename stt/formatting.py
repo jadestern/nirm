@@ -273,3 +273,8 @@ def polish(text):
         return text
     result = clean_speech(restate(text))
     return re.sub(r"(?<=[가-힣]) +([,.!?])(?=\s|$)", r"\1", result)
+
+
+def for_input(text):
+    """Drop isolated sentence stops, retaining internal dots and ellipses."""
+    return re.sub(r"(?<=[^.。．])[.。．](?=\s|$)", "", text).strip()

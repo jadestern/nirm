@@ -313,7 +313,7 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(self.tray.review)
         self.tray.toggle()
         self.utterance("finish", "오후 세 시, 아니 네 시에 봐요.")
-        commit.assert_called_with("ctx", " 오후 네 시에 봐요.")
+        commit.assert_called_with("ctx", " 오후 네 시에 봐요")
         self.dispatch(dict(kind="stopped"))
         self.assertEqual(commit.call_count, 2)
         self.tray.open_review.trigger()
@@ -331,7 +331,7 @@ class ReviewTests(unittest.TestCase):
         self.utterance(text="볼까요?")
         self.tray.toggle()
         self.dispatch(dict(kind="stopped"))
-        commit.assert_called_once_with("ctx", "회의는 월요일.")
+        commit.assert_called_once_with("ctx", "회의는 월요일")
         self.assertIsNone(self.tray.review)
         self.tray.open_review.trigger()
         self.assertEqual(
@@ -512,7 +512,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(SPELLING.read_text(), "PTS => TTS")
         self.assertFalse(r.register.isEnabled())
         self.assertEqual(self.app.clipboard().text(), "기존")
-        commit.assert_called_once_with("ctx", raw)
+        commit.assert_called_once_with("ctx", raw[:-1])
         r.editor.undo()
         self.assertEqual(r.editor.toPlainText(), raw.replace("PTS", "TTS", 1))
         self.assertFalse(r.register.isEnabled())
@@ -523,7 +523,7 @@ class ReviewTests(unittest.TestCase):
         self.start_direct(raw)
         self.dispatch(dict(kind="stopped"))
         self.tray.open_review.trigger()
-        commit.assert_called_with("ctx", expected)
+        commit.assert_called_with("ctx", expected[:-1])
         self.assertEqual(self.tray.review.editor.toPlainText(), expected)
 
     def test_register_selected_only_and_keep_exclusions_while_editing(self):
@@ -761,8 +761,8 @@ class ReviewTests(unittest.TestCase):
             final,
             dict(preview, end=18000, text="늦은 결과"),
         )
-        commit.assert_called_once_with("ctx", "이거 확인해 주세요.")
-        self.assertEqual(caption.text, "이거 확인해 주세요.")
+        commit.assert_called_once_with("ctx", "이거 확인해 주세요")
+        self.assertEqual(caption.text, "이거 확인해 주세요")
         self.assertEqual(self.app.clipboard().text(), "기존")
         self.tray.toggle()
         self.dispatch(dict(kind="stopped"))
@@ -781,11 +781,11 @@ class ReviewTests(unittest.TestCase):
         self.utterance(text="회의는 월요일.")
         commit.assert_not_called()
         self.utterance(text="아니, 화요일로 잡아 줘.")
-        commit.assert_called_once_with("ctx", "회의는 화요일로 잡아 줘.")
+        commit.assert_called_once_with("ctx", "회의는 화요일로 잡아 줘")
         self.utterance(text="그리고.")
         self.assertEqual(commit.call_count, 1)
         self.utterance(text="12개는 절대 배포하지 마세요.")
-        commit.assert_called_with("ctx", " 그리고 12개는 절대 배포하지 마세요.")
+        commit.assert_called_with("ctx", " 그리고 12개는 절대 배포하지 마세요")
 
     @patch("stt.tray.commit_text")
     def test_live_early_and_late_settle_and_finish(self, commit):
@@ -798,7 +798,7 @@ class ReviewTests(unittest.TestCase):
             dict(kind="settled", frames=47, utterance=1),
             dict(event, kind="final", text="내일은 월요일."),
         )
-        commit.assert_called_once_with("ctx", "내일은 월요일.")
+        commit.assert_called_once_with("ctx", "내일은 월요일")
         self.utterance(text="다음 주 화요일.")
         self.dispatch(dict(kind="settled", frames=47, utterance=1))
         self.assertEqual(commit.call_count, 1)
@@ -867,7 +867,7 @@ class ReviewTests(unittest.TestCase):
         self.utterance("pause", "두 번째 항목도 정리해 줘.")
         commit.assert_not_called()
         self.dispatch(dict(kind="settled", utterance=2, frames=23))
-        commit.assert_called_once_with("ctx", "먼저 확인하고 두 번째 항목도 정리해 줘.")
+        commit.assert_called_once_with("ctx", "먼저 확인하고 두 번째 항목도 정리해 줘")
         self.dispatch(dict(kind="settled", utterance=2, frames=47))
         self.assertEqual(commit.call_count, 1)
 
@@ -978,3 +978,12 @@ class ReviewTests(unittest.TestCase):
             ("월 10일", "월 11일"),
         ]:
             self.assertEqual(corrections(a, b), [])
+
+    def test_sentence_stops_only_removed_for_input(self):
+        from .formatting import for_input
+
+        self.assertEqual(
+            for_input("안녕. v2.3.1에서 3.14를 써. 괜찮아? 네!"),
+            "안녕 v2.3.1에서 3.14를 써 괜찮아? 네!",
+        )
+        self.assertEqual(for_input("음... 좋아。"), "음... 좋아")
