@@ -151,3 +151,48 @@ class ReviewTests(unittest.TestCase):
             "1. 그대로\n2. 유지",
         ):
             self.assertEqual(numbered_list(source), source)
+
+    def test_clean_draft_in_one_undo_step(self):
+        self.utterance()
+        self.tray.finish_draft()
+        self.dispatch(dict(kind="stopped"))
+        r = self.tray.review
+        before = "음, 이거 이거 확인하고 어 답장 부탁드려요.\n배포하지 말고 테스트만."
+        r.editor.setPlainText(before)
+        r.clean.click()
+        self.assertEqual(
+            r.editor.toPlainText(),
+            "이거 확인하고 답장 부탁드려요.\n배포하지 말고 테스트만.",
+        )
+        r.editor.undo()
+        self.assertEqual(r.editor.toPlainText(), before)
+        self.assertEqual(self.app.clipboard().text(), "기존")
+
+    def test_preserve_meaning_and_boundaries(self):
+        from .formatting import clean_speech
+
+        for src in (
+            "아니 아니 금요일 네 시",
+            "안 안 돼",
+            "못 못 해",
+            "3 3 2",
+            "세 시 세 시",
+            "빨리 빨리",
+            "음악 언어 어제",
+            "이거 이거라도",
+            "이거\n이거",
+            "어?",
+            "음",
+        ):
+            self.assertEqual(clean_speech(src), src)
+        self.assertEqual(clean_speech("어 음 제가 제가 제가 할게요."), "제가 할게요.")
+        self.assertEqual(clean_speech("그거, 그거 맞아요."), "그거 맞아요.")
+
+    def test_warning_blocks_draft_edits(self):
+        from .review import Review
+
+        for suffix in ("[24초 경계 확인]", "[2번째 구간부터 확인 필요]"):
+            r = Review("어 이거 이거 " + suffix)
+            r.clean.click()
+            self.assertEqual(r.editor.toPlainText(), r.original)
+            r.reject()

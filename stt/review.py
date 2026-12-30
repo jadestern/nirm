@@ -2,7 +2,6 @@
 
 from PySide6.QtCore import Qt, QTimer, QSaveFile, QIODevice
 from PySide6.QtGui import QTextCursor
-from . import formatting
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -12,6 +11,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
 )
+
+
+from . import formatting
 
 
 class Review(QDialog):
@@ -38,6 +40,11 @@ class Review(QDialog):
         self.number.clicked.connect(
             lambda: self.transform(formatting.numbered_list, "목록 정리")
         )
+        self.clean = QPushButton("반복·추임새 제거")
+        tools.addWidget(self.clean)
+        self.clean.clicked.connect(
+            lambda: self.transform(formatting.clean_speech, "말 정리")
+        )
         self.rules = QPlainTextEdit()
         self.rules.setPlaceholderText(
             "한 줄에 한 쌍씩 입력하세요. 예시\n도커 컴포즈 => Docker Compose\n엔진엑스 => nginx"
@@ -61,7 +68,7 @@ class Review(QDialog):
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.reset = QPushButton("원문으로 되돌리기")
-        self.reset.clicked.connect(lambda: self.editor.setPlainText(self.original))
+        self.reset.clicked.connect(self.restore)
         discard = QPushButton("폐기")
         discard.clicked.connect(self.reject)
         self.copy = QPushButton("복사 후 닫기")
@@ -127,8 +134,17 @@ class Review(QDialog):
             return
         self.transform(lambda text: formatting.spelling(text, rules), "사전 적용")
 
+    def restore(self):
+        self.editor.setPlainText(self.original)
+        self.feedback.setText("원문을 복원했습니다.")
+
     def transform(self, operation, label):
         text = self.editor.toPlainText()
+        if "구간부터 확인 필요]" in text or "[24초 경계 확인]" in text:
+            self.feedback.setText(
+                "누락 또는 경계 표시가 있는 초안은 먼저 직접 확인하세요."
+            )
+            return
         result = operation(text)
         if text == result:
             self.feedback.setText(f"{label} · 바뀐 내용이 없습니다.")
