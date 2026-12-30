@@ -47,7 +47,14 @@ class Dictation final : public AddonInstance, public dbus::ObjectVTable<Dictatio
     bool commit(const std::string &id, const std::string &text) {
         auto *ic = target();
         if (!ic || token(ic) != id || text.empty() || text.size() > 65535 ||
-            text.find_first_of("\r\n\t") != std::string::npos) {
+            text.find_first_of("\r\t") != std::string::npos) {
+            return false;
+        }
+        // Newlines are text only for editors that explicitly advertise multiline.
+        // Never send them to terminals, even if they set the multiline flag.
+        if (text.find('\n') != std::string::npos &&
+            (!ic->capabilityFlags().test(CapabilityFlag::Multiline) ||
+             ic->capabilityFlags().test(CapabilityFlag::Terminal))) {
             return false;
         }
         ic->commitString(text);

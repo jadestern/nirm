@@ -20,5 +20,6 @@ export STT_TEST_BUS="$DBUS_SESSION_BUS_ADDRESS"
 export QT_IM_MODULE=fcitx
 /usr/bin/python fcitx5/editors.py gtk
 /usr/bin/python fcitx5/editors.py qt
+/usr/bin/python fcitx5/editors.py multiline
 electron43 --ozone-platform=x11 --disable-gpu fcitx5/test.cjs
 '

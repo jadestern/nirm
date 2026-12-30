@@ -20,6 +20,7 @@ pub struct Guard {
 pub struct Sheet {
     pub handle: WindowHandle<Root>,
     pub guard: Rc<Guard>,
+    pub shortcuts: bool,
 }
 impl Sheet {
     pub fn close(&self, cx: &mut AsyncApp) {
@@ -32,21 +33,34 @@ impl Sheet {
         warning: bool,
         term: bool,
     ) -> Result<Self> {
+        let size = size(
+            px(if term { 480. } else { 760. }),
+            px(if term { 218. } else { 540. }),
+        );
+        Self::mount(
+            cx,
+            size,
+            lines.is_empty() || warning,
+            false,
+            move |guard, w, cx| Review::new(original, lines, warning, term, guard, w, cx),
+        )
+        .await
+    }
+    pub async fn mount<T: Render + 'static>(
+        cx: &mut AsyncApp,
+        size: Size<Pixels>,
+        dirty: bool,
+        shortcuts: bool,
+        build: impl FnOnce(Rc<Guard>, &mut Window, &mut Context<T>) -> T + 'static,
+    ) -> Result<Self> {
         let guard = Rc::new(Guard {
             edited: Cell::new(Instant::now()),
-            dirty: Cell::new(lines.is_empty() || warning),
+            dirty: Cell::new(dirty),
         });
         let state = guard.clone();
         let handle = cx
             .update(move |cx| {
-                let bounds = Bounds::centered(
-                    None,
-                    size(
-                        px(if term { 480. } else { 760. }),
-                        px(if term { 218. } else { 540. }),
-                    ),
-                    cx,
-                );
+                let bounds = Bounds::centered(None, size, cx);
                 let kind = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                     WindowKind::LayerShell(LayerShellOptions {
                         namespace: "stt-review".into(),
@@ -68,14 +82,17 @@ impl Sheet {
                         ..Default::default()
                     },
                     move |win, cx| {
-                        let view = cx
-                            .new(|cx| Review::new(original, lines, warning, term, state, win, cx));
+                        let view = cx.new(|cx| build(state, win, cx));
                         cx.new(|cx| Root::new(view, win, cx))
                     },
                 )
             })
             .await?;
-        Ok(Self { handle, guard })
+        Ok(Self {
+            handle,
+            guard,
+            shortcuts,
+        })
     }
 }
 struct Review {

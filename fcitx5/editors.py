@@ -6,7 +6,7 @@ from pathlib import Path
 
 assert os.environ["STT_TEST_BUS"] == os.environ["DBUS_SESSION_BUS_ADDRESS"]
 expected = "오늘 도커 컴포즈로 실행. Codex STT 123!"
-sender = [sys.executable, str(Path(__file__).with_name("send.py")), "send"]
+sender = [sys.executable, str(Path(__file__).with_name("send.py")), "single"]
 
 
 def focus(window):
@@ -31,14 +31,20 @@ if sys.argv[1] == "gtk":
     assert edit.get_text() == expected
 else:
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication, QLineEdit
+    from PySide6.QtWidgets import QApplication, QLineEdit, QTextEdit
 
     app = QApplication([])
-    edit = QLineEdit()
+    multi = sys.argv[1] == "multiline"
+    edit = QTextEdit() if multi else QLineEdit()
+    if multi:
+        sender[-1] = "multiline"
     edit.show()
     QTimer.singleShot(150, lambda: focus(edit.winId()))
     QTimer.singleShot(500, lambda: subprocess.Popen(sender))
     QTimer.singleShot(1400, app.quit)
     app.exec()
-    assert edit.text() == expected
+    if multi:
+        assert edit.toPlainText() == "첫 줄\n두 번째 줄"
+    else:
+        assert edit.text() == expected
 print("PASS", sys.argv[1])

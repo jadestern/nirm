@@ -15,7 +15,17 @@ assert QDBusConnection.sessionBus().registerService("dev.stt.Dictation")
 ctx = focused_context()
 assert ctx
 path = Path.home() / "test-context"
-if sys.argv[1] == "send":
+if sys.argv[1] == "multiline":
+    commit_text(ctx, "첫 줄\n두 번째 줄")
+elif sys.argv[1] == "single":
+    try:
+        commit_text(ctx, "not\nallowed")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("single-line input accepted a newline")
+    commit_text(ctx, "오늘 도커 컴포즈로 실행. Codex STT 123!")
+elif sys.argv[1] == "send":
     path.write_text(ctx)
     commit_text(ctx, "오늘 도커 컴포즈로 실행. Codex STT 123!")
 else:

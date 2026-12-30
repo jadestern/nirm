@@ -8,3 +8,4 @@ config/phrases.local.json
 .qwen/
 config/spelling.local.txt
 /models/nano-onnx/
+config/snippets.local.json

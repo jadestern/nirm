@@ -72,6 +72,7 @@ pub struct Transcript {
     pub context: String,
     pub fast: bool,
     pub rules: Vec<Pair>,
+    pub snippets: crate::snippets::Book,
     pub order: Order,
     pub held: Option<(u64, String)>,
     settled: HashMap<u64, u64>,
@@ -88,6 +89,7 @@ impl Transcript {
             context,
             fast,
             rules,
+            snippets: Default::default(),
             order: Order::default(),
             held: None,
             settled: HashMap::new(),
@@ -161,7 +163,10 @@ impl Transcript {
             return None;
         }
         let raw = self.lines.join(" ");
-        let result = text::for_input(&text::spell(&text::polish(&raw), &self.rules));
+        let expanded = self.snippets.expand(&raw);
+        let result = expanded
+            .map(str::to_owned)
+            .unwrap_or_else(|| text::for_input(&text::spell(&text::polish(&raw), &self.rules)));
         if result.is_empty() {
             return None;
         }
@@ -170,7 +175,11 @@ impl Transcript {
             self.blocked = true;
             return None;
         }
-        Some(result)
+        Some(if expanded.is_some() {
+            format!("단축 문구 · {raw}")
+        } else {
+            result
+        })
     }
     pub fn deliver(
         &mut self,
@@ -191,7 +200,12 @@ impl Transcript {
         } else {
             raw.clone()
         };
-        if live && !self.blocked && !self.last.is_empty() {
+        let expanded = if live {
+            self.snippets.expand(&raw)
+        } else {
+            None
+        };
+        if live && expanded.is_none() && !self.blocked && !self.last.is_empty() {
             let together = format!("{} {}", self.last, polished);
             if text::restate(&together) != together {
                 if let Some(prev) = self.lines.last_mut() {
@@ -202,7 +216,9 @@ impl Transcript {
                 return Some(text::restate(&together));
             }
         }
-        let s = text::for_input(&text::spell(&polished, &self.rules));
+        let s = expanded
+            .map(str::to_owned)
+            .unwrap_or_else(|| text::for_input(&text::spell(&polished, &self.rules)));
         if live {
             self.lines.push(raw.clone());
         }
@@ -218,15 +234,23 @@ impl Transcript {
                 self.replay = Some(s.clone());
             }
             if commit(&self.context, &output) {
-                self.last = s.clone()
+                self.last = if expanded.is_some() {
+                    raw.clone()
+                } else {
+                    s.clone()
+                }
             } else {
                 self.blocked = true;
             }
         }
         if !live && self.blocked {
-            self.lines.push(raw)
+            self.lines.push(raw.clone())
         }
-        Some(s)
+        Some(if expanded.is_some() {
+            format!("단축 문구 · {raw}")
+        } else {
+            s
+        })
     }
 }
 pub fn clean(t: &str) -> String {
@@ -275,6 +299,40 @@ mod tests {
         let mut quick = Transcript::new(Mode::Quick, "".into(), false, vec![]);
         quick.deliver("기록 금지".into(), |_, _| false);
         assert!(quick.replay.is_none());
+    }
+    #[test]
+    fn snippets_only_expand_complete_commits() {
+        use crate::snippets::Snippet;
+        let mut t = live();
+        t.snippets.entries.push(Snippet {
+            trigger: "리뷰 양식".into(),
+            body: "PTS.\n확인해.".into(),
+        });
+        t.rules = text::rules("PTS => TTS").unwrap();
+        let mut sent = String::new();
+        let caption = t
+            .deliver("리뷰 양식.".into(), |_, s| {
+                sent = s.into();
+                true
+            })
+            .unwrap();
+        assert_eq!(sent, "PTS.\n확인해.");
+        assert!(!caption.contains("PTS"));
+        assert_eq!(t.replay.as_deref(), Some(sent.as_str()));
+        t.deliver("리뷰 양식 확인해".into(), |_, s| {
+            assert_eq!(s, " 리뷰 양식 확인해");
+            true
+        });
+        let mut push = Transcript::new(Mode::Push, "focus".into(), false, vec![]);
+        push.snippets = t.snippets;
+        push.deliver("리뷰 양식.".into(), |_, _| panic!());
+        push.commit_press(|_, s| {
+            assert_eq!(s, sent);
+            false
+        });
+        assert_eq!(push.replay.as_deref(), Some(sent.as_str()));
+        assert!(push.blocked);
+        push.commit_press(|_, _| panic!());
     }
     #[test]
     fn ordering() {

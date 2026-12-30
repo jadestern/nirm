@@ -20,6 +20,7 @@ pub enum Event {
     Fast,
     Boost,
     Term,
+    Shortcuts,
     Exit,
     Worker(serde_json::Value),
     Tick,
@@ -135,6 +136,8 @@ impl Voice {
         self.menu.review = self.sheet.is_some();
         let state = if !self.menu.ready {
             "모델 준비 중"
+        } else if self.sheet.as_ref().is_some_and(|s| s.shortcuts) {
+            "음성 단축 문구 관리 중"
         } else if self.sheet.is_some() {
             "받아쓰기 검토 중"
         } else if self.menu.finishing {
@@ -172,7 +175,14 @@ impl Voice {
         self.serial += 1;
         self.menu.mode = Some(mode);
         self.warned = false;
-        self.transcript = Some(Transcript::new(mode, context, self.menu.fast, rules));
+        let mut t = Transcript::new(mode, context, self.menu.fast, rules);
+        if matches!(mode, Mode::Push | Mode::Live) {
+            t.snippets = crate::snippets::Book::load(crate::snippets::FILE).unwrap_or_else(|_| {
+                notify("음성 단축 문구를 읽지 못해 일반 받아쓰기로 진행합니다.");
+                Default::default()
+            });
+        }
+        self.transcript = Some(t);
         writeln!(
             self.stdin,
             "{}",
@@ -286,8 +296,14 @@ impl Voice {
             }
             notify("인식이 중단됐습니다. 입력한 내용을 확인하세요.");
         } else if t.blocked {
-            if !missing && t.replay.is_some() && !t.lines.iter().any(|l| text::warning(l)) {
-                notify("입력 여부를 확인한 뒤 트레이에서 ‘마지막 문장 다시 입력’을 선택하세요.")
+            if t.replay.is_some() && !t.lines.iter().any(|l| text::warning(l)) {
+                if t.replay.as_ref().is_some_and(|s| s.contains('\n')) {
+                    notify(
+                        "여러 줄 입력을 확인하지 못했습니다. 트레이의 음성 단축 문구에서 복사할 수 있습니다.",
+                    );
+                } else {
+                    notify("입력 여부를 확인한 뒤 트레이에서 ‘마지막 문장 다시 입력’을 선택하세요.")
+                }
             } else {
                 notify("자동 입력을 중단했습니다. 받아쓰기 내용을 확인하세요.")
             }
@@ -426,6 +442,7 @@ impl Voice {
                     | Event::Quick
                     | Event::Review
                     | Event::Clear
+                    | Event::Shortcuts
                     | Event::Term
             )
         {
@@ -459,7 +476,7 @@ impl Voice {
                 } else if self.transcript.is_some() {
                     self.finish(cx)?
                 } else if self.sheet.as_ref().is_some_and(|s| s.guard.dirty.get()) {
-                    notify("검토 중인 문장을 먼저 닫아 주세요.")
+                    notify("열려 있는 STT 편집창을 먼저 닫아 주세요.")
                 } else {
                     if let Some(s) = self.sheet.take() {
                         s.close(cx)
@@ -487,6 +504,12 @@ impl Voice {
             }
             Event::Fast if free => self.menu.fast = !self.menu.fast,
             Event::Boost if free => self.menu.boost = !self.menu.boost,
+            Event::Shortcuts if free => match crate::shortcuts::open(cx).await {
+                Ok(sheet) => self.sheet = Some(sheet),
+                Err(_) => {
+                    notify("단축 문구를 열 수 없습니다. config/snippets.local.json을 확인하세요.")
+                }
+            },
             Event::Term if free => self.open(cx, String::new(), false, false, true).await,
             Event::Review if free => {
                 self.history.expire();

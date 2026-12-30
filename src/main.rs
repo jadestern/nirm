@@ -9,6 +9,8 @@ mod learning;
 mod onnx;
 mod review;
 mod server;
+mod shortcuts;
+mod snippets;
 mod text;
 mod vad;
 mod worker;

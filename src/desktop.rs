@@ -202,6 +202,7 @@ impl Tray for Icon {
             check("짧은 말 · 224ms", m.fast, Event::Fast),
             check("개인 용어집", m.boost, Event::Boost),
             item("용어 등록…", free, Event::Term),
+            item("음성 단축 문구…", free, Event::Shortcuts),
             MenuItem::Separator,
             item("종료", true, Event::Exit),
         ]
