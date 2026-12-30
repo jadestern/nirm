@@ -4,6 +4,8 @@
 
 ## 다음 세션에서 먼저 할 일
 
+[Codex 입력창에서 직접 수정한 표기 감지](known-issues.md)는 보류했다. 사용자가 다시 요청할 때까지 검토창을 통한 교정만 유지한다.
+
 작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 이 PC는 **CPU 전용**으로 Cohere Transcribe 2 Nano ONNX를 6스레드에서 실행한다. [CPU 설정](../README.md#cpu-설정과-디코더-양자화)은 인코더 FP32, 디코더 동적 INT8이다. 로컬 파일 `cpu.json`과 `decoder.int8.onnx`는 Git에서 제외한다. `models/nano-onnx/enabled`는 유지하고 `models/nano-onnx/cuda/enabled`는 제거했다. 트레이와 플러그인은 환경 변수 없이 CPU를 선택한다. 화면은 GPUI로 그린다. [CUDA 실행](../README.md#nvidia-gpu-사용)은 선택 사항이다. 새 설치에는 [모델 변환](../README.md#nano-onnx-준비)이 필요하다. 기존 엔진은 `STT_ENGINE=torch`로 비교한다.
 
 [사용 통계와 메뉴 정리](../README.md#사용-통계-및-메뉴-정리)는 트레이 우클릭으로 연다. 마지막 문장 다시 입력 기능은 제거했다. 격리된 환경에서 시험용 기록으로 후보 표시, 숨김·복원·보류, 기록 일시정지와 초기화를 확인했다. 실제 사용 빈도는 새 버전 적용 후부터 집계한다.
