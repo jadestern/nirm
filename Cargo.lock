@@ -5475,6 +5475,7 @@ dependencies = [
  "serde_json",
  "similar",
  "tempfile",
+ "unicode-segmentation",
  "zbus 5.19.2",
 ]
 

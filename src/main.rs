@@ -30,25 +30,30 @@ fn demo() {
         let task = caption::Caption::open(cx);
         cx.spawn(async move |cx| {
             let h = task.await.unwrap();
-            async_io::Timer::after(std::time::Duration::from_millis(450)).await;
-            h.update(cx, |v, _, cx| {
-                v.set(
-                    caption::Stage::Listen,
-                    Some("회의는 월요일 아니, 화요일로 잡아 줘."),
-                    cx,
-                )
-            })
-            .unwrap();
-            for i in 0..18 {
-                async_io::Timer::after(std::time::Duration::from_millis(90)).await;
-                h.update(cx, |v, _, cx| v.meter((i % 4) as f32 * 0.04, cx))
-                    .unwrap();
+            use caption::Stage::*;
+            let previews = [
+                (Listen, "", 6),
+                (Listen, "다음 주", 6),
+                (Listen, "다음 주 월요일", 7),
+                (Listen, "다음 주 화요일 오후", 7),
+                (Listen, "다음 주 화요일 오후 세 시에", 7),
+                (Listen, "다음 주 화요일 오후 세 시에 디자인 리뷰를", 7),
+                (Listen, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게", 7),
+                (Listen, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게 자료를 미리 보내 줘.", 7),
+                (Process, "", 4),
+                (Done, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게 자료를 미리 보내 줘.", 14),
+                (Listen, "", 6),
+            ];
+            for (stage, message, ticks) in previews {
+                h.update(cx, |v, _, cx| {
+                    v.set(stage, (stage != Process).then_some(message), cx)
+                }).unwrap();
+                for i in 0..ticks {
+                    async_io::Timer::after(std::time::Duration::from_millis(90)).await;
+                    let rms = if message.is_empty() { 0. } else { [0.02, 0.06, 0.11, 0.05, 0.015][i % 5] };
+                    h.update(cx, |v, _, cx| v.meter(rms, cx)).unwrap();
+                }
             }
-            h.update(cx, |v, _, cx| {
-                v.set(caption::Stage::Done, Some("회의는 화요일로 잡아 줘."), cx)
-            })
-            .unwrap();
-            async_io::Timer::after(std::time::Duration::from_millis(900)).await;
             cx.update(|cx| cx.quit());
         })
         .detach();

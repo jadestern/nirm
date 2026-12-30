@@ -1,5 +1,6 @@
 //! The window never takes keyboard or pointer focus. Only the native UI clock
 //! interpolates the baked tracks. It has no access to the input method.
+mod lettering;
 use crate::curves::*;
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
@@ -41,9 +42,10 @@ pub struct Caption {
     stage: Stage,
     text: String,
     stable: usize,
+    revision: bool,
     opened: Instant,
     changed: Instant,
-    revealed: Instant,
+    lettering: lettering::Lettering,
     resized: Instant,
     level_at: Instant,
     levels: [f32; 7],
@@ -80,9 +82,10 @@ impl Caption {
                     stage: Stage::Listen,
                     text: String::new(),
                     stable: 0,
+                    revision: false,
                     opened: now,
                     changed: now,
-                    revealed: now,
+                    lettering: lettering::Lettering::default(),
                     resized: now,
                     level_at: now,
                     levels: [0.; 7],
@@ -113,6 +116,7 @@ impl Caption {
                 self.origin = self.extent();
                 self.resized = Instant::now();
             }
+            self.revision = true;
             self.stable = if stage == Stage::Listen {
                 self.text
                     .chars()
@@ -124,7 +128,6 @@ impl Caption {
                 s.len()
             };
             if self.text != s {
-                self.revealed = Instant::now();
                 self.text = s.into();
             }
         }
@@ -154,13 +157,18 @@ impl Caption {
 }
 impl Render for Caption {
     fn render(&mut self, win: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        if std::mem::take(&mut self.revision) {
+            self.lettering
+                .update(&self.text, self.stable, self.reduced, now, win);
+        }
         let age = self.changed.elapsed().as_secs_f32();
         let working = matches!(self.stage, Stage::Process | Stage::Finish);
         if !self.reduced
             && (working
                 || age < 0.26
                 || self.resized.elapsed().as_secs_f32() < 0.36
-                || self.revealed.elapsed().as_secs_f32() < 0.16
+                || self.lettering.active(now)
                 || self.level_at.elapsed().as_secs_f32() < 0.11)
         {
             win.request_animation_frame();
@@ -255,47 +263,14 @@ impl Render for Caption {
             .border_color(rgb(0x455e67))
             .shadow_lg()
             .child(head);
-        if f > 0.54 && !self.text.is_empty() {
-            let skip = self
-                .text
-                .char_indices()
-                .rev()
-                .nth(200)
-                .map_or(0, |(i, _)| i);
-            let visible = &self.text[skip..];
-            let split = self.stable.saturating_sub(skip).min(visible.len());
-            let alpha = (150. + 105. * self.progress(REVEAL, self.revealed)) as u32;
-            let one_line = visible
-                .chars()
-                .map(|c| if c.is_ascii() { 10 } else { 19 })
-                .sum::<usize>()
-                <= 510;
-            let text = StyledText::new(visible.to_owned()).with_highlights([(
-                split..visible.len(),
-                HighlightStyle {
-                    color: Some(rgba(0xbdcfd700 | alpha).into()),
-                    ..Default::default()
-                },
-            )]);
+        if f > 0.48 {
             panel = panel.child(
                 div()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .opacity(((f - 0.54) / 0.4).clamp(0., 1.))
-                    .flex()
-                    .flex_col()
-                    .when(one_line, |d| d.justify_center())
-                    .when(!one_line, |d| d.justify_end())
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(516.))
-                            .text_size(px(18.))
-                            .text_color(rgb(0xf6fafb))
-                            .line_height(px(26.))
-                            .child(text),
-                    ),
+                    .absolute()
+                    .top(px(45.))
+                    .left(px((width - lettering::WIDTH) * 0.5 - 1.))
+                    .opacity(((f - 0.48) / 0.43).clamp(0., 1.))
+                    .child(self.lettering.view(now)),
             );
         }
         div()
