@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -eu
+# The old Super+M compatibility launcher passes its unnormalized path.
+# Ignore only that forwarding route. Direct CLI, Fish and tray launches still work.
+if [[ $# == 0 && $0 == */nirm/scripts/../../stt/scripts/toggle-voice ]]; then
+    exit 0
+fi
 cd "$(dirname "$(realpath "$0")")/.."
 mode=--tray
 if [[ ${1:-} != --tray ]]; then

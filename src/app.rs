@@ -1,11 +1,15 @@
 #[derive(PartialEq, Clone, Copy)]
 pub enum Mode {
+    Push,
     Live,
     Draft,
     Quick,
 }
 #[derive(Clone)]
 pub enum Event {
+    Press,
+    Release,
+    AbortPress,
     Toggle,
     Stop,
     Review,
@@ -85,6 +89,7 @@ struct Voice {
     history: History,
     sheet: Option<Sheet>,
     caption: Option<WindowHandle<Caption>>,
+    confirmation: Option<(WindowHandle<Caption>, Instant)>,
     began: Option<Instant>,
     fade: Option<Instant>,
     warned: bool,
@@ -103,6 +108,7 @@ impl Voice {
             match self.menu.mode {
                 None => "마이크 꺼짐 · 클릭해서 받아쓰기 시작",
                 Some(_) if self.began.is_none() => "연결 중",
+                Some(Mode::Push) => "오른쪽 Ctrl을 떼면 정리 후 입력",
                 Some(Mode::Live) => "실시간 받아쓰기 중 · 클릭해서 완료",
                 Some(Mode::Quick) => "듣는 중 · 클릭해서 중지",
                 Some(Mode::Draft) => "초안 녹음 중 · 클릭해서 완료",
@@ -135,7 +141,7 @@ impl Voice {
         writeln!(
             self.stdin,
             "{}",
-            json!({"op":"start","epoch":self.serial,"source":"mic","mode":"continuous","draft":mode!=Mode::Quick,"live":mode==Mode::Live,"silence":if self.menu.fast{7}else{23},"glossary":self.menu.boost})
+            json!({"op":"start","epoch":self.serial,"source":"mic","mode":"continuous","draft":mode!=Mode::Quick,"live":matches!(mode,Mode::Live|Mode::Push),"silence":if self.menu.fast{7}else{23},"glossary":self.menu.boost})
         )?;
         Ok(())
     }
@@ -145,7 +151,13 @@ impl Voice {
             let _ = h.update(cx, |v, _, cx| v.set(stage, t, cx));
         }
     }
+    fn dismiss_confirmation(&mut self, cx: &mut AsyncApp) {
+        if let Some((h, _)) = self.confirmation.take() {
+            let _ = h.update(cx, |_, w, _| w.remove_window());
+        }
+    }
     fn cancel(&mut self, cx: &mut AsyncApp) {
+        self.dismiss_confirmation(cx);
         if self.menu.mode.is_some() {
             let _ = self.command("stop");
         }
@@ -175,7 +187,16 @@ impl Voice {
     }
     fn deliver(&mut self, cx: &mut AsyncApp, s: String) {
         let t = self.transcript.as_mut().unwrap();
-        if let Some(result) = t.deliver(s, |ctx, text| desktop::commit(&self.bus, ctx, text))
+        let sent = t.deliver(s, |ctx, text| desktop::commit(&self.bus, ctx, text));
+        if t.mode == Mode::Push && !self.menu.finishing && t.order.complete() {
+            let preview = t.preview_text("");
+            let stage = if t.blocked {
+                Stage::Blocked
+            } else {
+                Stage::Hold
+            };
+            self.display(cx, stage, Some(&preview));
+        } else if let Some(result) = sent
             && t.order.complete()
         {
             let stage = if t.blocked {
@@ -212,6 +233,12 @@ impl Voice {
             }
         }
         let mut t = self.transcript.take().unwrap();
+        if !missing
+            && let Some(result) = t.commit_press(|ctx, text| desktop::commit(&self.bus, ctx, text))
+        {
+            self.display(cx, Stage::Done, Some(&result));
+            self.confirmation = self.caption.take().map(|h| (h, Instant::now()));
+        }
         self.idle(cx);
         if missing {
             if let Some(s) = t.lines.last_mut() {
@@ -224,7 +251,7 @@ impl Voice {
         if t.lines.is_empty() {
             return;
         }
-        if t.mode == Mode::Live {
+        if matches!(t.mode, Mode::Live | Mode::Push) {
             self.history.add(t.lines, t.blocked || missing);
         } else {
             self.open(cx, t.lines.join(" "), false, missing || t.blocked, false)
@@ -252,12 +279,13 @@ impl Voice {
         match kind {
             "listening" => {
                 self.began = Some(Instant::now());
-                if t.mode == Mode::Live
+                if matches!(t.mode, Mode::Live | Mode::Push)
                     && self.caption.is_none()
                     && !self.menu.finishing
                     && std::env::var_os("WAYLAND_DISPLAY").is_some()
                 {
-                    match cx.update(Caption::open).await {
+                    let push = t.mode == Mode::Push;
+                    match cx.update(|cx| Caption::open(cx, push)).await {
                         Ok(w) => self.caption = Some(w),
                         Err(_) => notify("자막을 표시할 수 없어 자동 입력만 계속합니다."),
                     }
@@ -281,6 +309,7 @@ impl Voice {
                     } else {
                         Stage::Listen
                     };
+                    let s = t.preview_text(&s);
                     self.display(cx, stage, Some(&s));
                 }
             }
@@ -301,6 +330,7 @@ impl Voice {
                         } else {
                             Stage::Listen
                         };
+                        let text = t.preview_text(&text);
                         self.display(cx, stage, Some(&text))
                     }
                     "endpoint" if !self.menu.finishing => self.display(cx, Stage::Process, None),
@@ -331,6 +361,23 @@ impl Voice {
     async fn handle(&mut self, event: Event, cx: &mut AsyncApp) -> Result<bool> {
         let before = self.menu.clone();
         let free = self.transcript.is_none() && self.sheet.is_none();
+        if self
+            .confirmation
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_millis() >= 1250)
+            || matches!(
+                event,
+                Event::Toggle
+                    | Event::Press
+                    | Event::Draft
+                    | Event::Quick
+                    | Event::Review
+                    | Event::Clear
+                    | Event::Term
+            )
+        {
+            self.dismiss_confirmation(cx);
+        }
         match event {
             Event::Lost => {
                 self.end(cx, true).await;
@@ -349,6 +396,10 @@ impl Voice {
                 }
             }
             Event::Worker(v) => self.event(v, cx).await?,
+            Event::Press if free && self.menu.ready => self.start(Mode::Push)?,
+            Event::Release if self.menu.mode == Some(Mode::Push) => self.finish(cx)?,
+            Event::AbortPress if self.menu.mode == Some(Mode::Push) => self.cancel(cx),
+            Event::Toggle if self.menu.mode == Some(Mode::Push) => {}
             Event::Toggle => {
                 if !self.menu.ready {
                     self.listen = !self.listen
@@ -429,6 +480,7 @@ pub fn run(listen: bool) -> Result<()> {
     let (tx, rx) = async_channel::unbounded();
     let status = Status::default();
     let bus = desktop::connect(tx.clone(), status.clone())?;
+    crate::hotkey::listen(tx.clone());
     let menu = Menu {
         boost: Path::new(text::TERMS).is_file(),
         ..Menu::default()
@@ -483,6 +535,7 @@ pub fn run(listen: bool) -> Result<()> {
         history: History::default(),
         sheet: None,
         caption: None,
+        confirmation: None,
         began: None,
         fade: None,
         warned: false,

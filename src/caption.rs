@@ -39,6 +39,7 @@ impl Stage {
     }
 }
 pub struct Caption {
+    push: bool,
     stage: Stage,
     text: String,
     stable: usize,
@@ -54,7 +55,7 @@ pub struct Caption {
     reduced: bool,
 }
 impl Caption {
-    pub fn open(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Self>>> {
+    pub fn open(cx: &mut App, push: bool) -> Task<anyhow::Result<WindowHandle<Self>>> {
         let bounds = Bounds::centered(None, size(px(580.), px(136.)), cx);
         cx.open_window(
             WindowOptions {
@@ -75,10 +76,11 @@ impl Caption {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 window.set_input_region(Some(&[]));
                 let now = Instant::now();
                 cx.new(|_| Self {
+                    push,
                     stage: Stage::Listen,
                     text: String::new(),
                     stable: 0,
@@ -175,7 +177,8 @@ impl Render for Caption {
         }
         let f = self.extent();
         let intro = self.progress(ENTER, self.opened);
-        let width = 258. + 298. * f;
+        let compact = if self.push { 300. } else { 258. };
+        let width = compact + (556. - compact) * f;
         let accent = if self.stage == Stage::Blocked {
             rgb(0xffc680)
         } else {
@@ -235,7 +238,9 @@ impl Render for Caption {
             .child(icon)
             .child(self.stage.label())
             .child(div().flex_1());
-        if self.stage != Stage::Blocked || width > 400. {
+        if !matches!(self.stage, Stage::Finish | Stage::Done)
+            && (self.stage != Stage::Blocked || width > 400.)
+        {
             head = head
                 .child(
                     div()
@@ -246,9 +251,17 @@ impl Render for Caption {
                         .rounded(px(6.))
                         .px(px(7.))
                         .py(px(2.))
-                        .child("⌘ M"),
+                        .child(if self.push {
+                            "오른쪽 Ctrl"
+                        } else {
+                            "트레이"
+                        }),
                 )
-                .child(div().text_color(rgb(0xb6c7cf)).child("마치기"));
+                .child(div().text_color(rgb(0xb6c7cf)).child(if self.push {
+                    "떼면 입력"
+                } else {
+                    "마치기"
+                }));
         }
         let mut panel = div()
             .flex()

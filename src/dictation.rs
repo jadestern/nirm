@@ -140,11 +140,43 @@ impl Transcript {
             Some(raw)
         }
     }
+    pub fn preview_text(&self, tail: &str) -> String {
+        if self.mode != Mode::Push || self.lines.is_empty() {
+            return tail.into();
+        }
+        let mut preview = self.lines.join(" ");
+        if !tail.is_empty() {
+            preview.push(' ');
+            preview.push_str(tail);
+        }
+        preview
+    }
+
+    // A single commit after the worker has drained, including the last partial frame.
+    pub fn commit_press(&mut self, commit: impl FnOnce(&str, &str) -> bool) -> Option<String> {
+        if self.mode != Mode::Push || self.blocked || self.lines.is_empty() {
+            return None;
+        }
+        let raw = self.lines.join(" ");
+        let result = text::for_input(&text::spell(&text::polish(&raw), &self.rules));
+        if result.is_empty() {
+            return None;
+        }
+        if !commit(&self.context, &result) {
+            self.blocked = true;
+            return None;
+        }
+        Some(result)
+    }
     pub fn deliver(
         &mut self,
         raw: String,
         commit: impl FnOnce(&str, &str) -> bool,
     ) -> Option<String> {
+        if self.mode == Mode::Push {
+            self.lines.push(raw);
+            return None;
+        }
         if self.mode == Mode::Draft {
             self.lines.push(raw);
             return None;
@@ -198,6 +230,28 @@ mod tests {
     use serde_json::json;
     fn live() -> Transcript {
         Transcript::new(Mode::Live, "focus".into(), false, vec![])
+    }
+    #[test]
+    fn press_waits_for_release_and_polishes_across_pauses() {
+        let mut t = Transcript::new(
+            Mode::Push,
+            "focus".into(),
+            false,
+            text::rules("PTS => TTS").unwrap(),
+        );
+        for raw in ["음, 이거 이거 PTS로.", "월요일.", "아니 화요일에 확인해."] {
+            t.deliver(raw.into(), |_, _| panic!("premature commit"));
+        }
+        let mut output = String::new();
+        t.commit_press(|ctx, s| {
+            assert_eq!(ctx, "focus");
+            output.push_str(s);
+            true
+        });
+        assert_eq!(output, "이거 TTS로 화요일에 확인해");
+        assert_eq!(t.lines.len(), 3);
+        t.blocked = true;
+        t.commit_press(|_, _| panic!("blocked"));
     }
     #[test]
     fn ordering() {

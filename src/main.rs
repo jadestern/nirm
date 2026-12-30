@@ -4,6 +4,7 @@ mod curves;
 mod desktop;
 mod dictation;
 mod engine;
+mod hotkey;
 mod review;
 mod text;
 mod vad;
@@ -27,7 +28,7 @@ fn main() -> anyhow::Result<()> {
 fn demo() {
     gpui_platform::application().run(|cx| {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
-        let task = caption::Caption::open(cx);
+        let task = caption::Caption::open(cx, true);
         cx.spawn(async move |cx| {
             let h = task.await.unwrap();
             use caption::Stage::*;

@@ -260,7 +260,7 @@ class Caption(QWidget):
             p.setBrush(QColor("#263a44"))
             p.drawRoundedRect(QRectF(w - 105, -12, 43, 24), 6, 6)
             p.setPen(QColor("#d4e1e6"))
-            p.drawText(QRectF(w - 105, -12, 43, 24), Qt.AlignCenter, "⌘ M")
+            p.drawText(QRectF(w - 105, -12, 43, 24), Qt.AlignCenter, "트레이")
             p.setPen(QColor("#b6c7cf"))
             p.drawText(QRectF(w - 56, -12, 42, 24), Qt.AlignCenter, "마치기")
 
