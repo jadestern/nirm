@@ -53,12 +53,15 @@ class ReviewTests(unittest.TestCase):
         ):
             self.tray.receive()
 
-    def utterance(self, reason="silence"):
-        meta = dict(utterance=1, start=0, end=16000, end_reason=reason)
+    def utterance(self, reason="silence", text="배포하지 마세요."):
+        seq = self.tray.order.spoken + 1
+        meta = dict(
+            utterance=seq, start=(seq - 1) * 16000, end=seq * 16000, end_reason=reason
+        )
         self.dispatch(
-            dict(kind="speech", utterance=1),
+            dict(kind="speech", utterance=seq),
             dict(meta, kind="endpoint"),
-            dict(meta, kind="final", text="배포하지 마세요."),
+            dict(meta, kind="final", text=text),
         )
 
     @patch("stt.tray.commit_text")
@@ -243,18 +246,17 @@ class ReviewTests(unittest.TestCase):
         controls.Toggle()
         self.assertEqual(sent[-1]["op"], "stop")
 
-    def start_direct(self):
+    def start_direct(self, text="배포하지 마세요."):
         self.tray.stop_dictation()
         self.tray.toggle()
-        self.utterance()
+        self.utterance(text=text)
         self.tray.toggle()
 
     @patch("stt.tray.commit_text")
     def test_commit_and_review_then_reuse_correction(self, commit):
         from .formatting import SPELLING
 
-        self.start_direct()
-        self.tray.lines = ["오늘 도커 컴포즈로 실행"]
+        self.start_direct("오늘 도커 컴포즈로 실행")
         self.dispatch(dict(kind="stopped"))
         review = self.tray.review
         commit.assert_called_once_with("ctx", review.editor.toPlainText())
@@ -270,8 +272,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.app.clipboard().text(), "오늘 Docker Compose로 실행")
         self.assertEqual(SPELLING.read_text(), "도커 컴포즈 => Docker Compose")
         self.tray.idle()
-        self.start_direct()
-        self.tray.lines = ["오늘 도커 컴포즈로 실행"]
+        self.start_direct("오늘 도커 컴포즈로 실행")
         self.dispatch(dict(kind="stopped"))
         commit.assert_called_with("ctx", "오늘 Docker Compose로 실행")
         self.assertTrue(self.tray.review.can_replace())
@@ -281,13 +282,56 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(self.tray.direct)
 
     @patch("stt.tray.commit_text")
+    def test_live_silence_then_tail_without_duplicates(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.utterance(text="회의는 월요일 아니 화요일에")
+        commit.assert_called_once_with("ctx", "회의는 화요일에")
+        self.assertIsNone(self.tray.review)
+        self.tray.toggle()
+        self.utterance("finish", "오후 세 시, 아니 네 시에 봐요.")
+        commit.assert_called_with("ctx", " 오후 네 시에 봐요.")
+        self.dispatch(dict(kind="stopped"))
+        self.assertEqual(commit.call_count, 2)
+        self.assertEqual(
+            self.tray.review.editor.toPlainText(), "회의는 화요일에 오후 네 시에 봐요."
+        )
+
+    @patch("stt.tray.commit_text")
+    def test_cross_segment_restatement_keeps_user_input(self, commit):
+        self.tray.stop_dictation()
+        self.tray.toggle()
+        self.utterance(text="회의는 월요일.")
+        self.utterance(text="아니 화요일에")
+        self.utterance(text="볼까요?")
+        self.tray.toggle()
+        self.dispatch(dict(kind="stopped"))
+        commit.assert_called_once_with("ctx", "회의는 월요일.")
+        self.assertEqual(
+            self.tray.review.editor.toPlainText(), "회의는 화요일에 볼까요?"
+        )
+        self.assertFalse(self.tray.review.can_replace())
+
+    def test_negation_and_ambiguous_edits_stay_verbatim(self):
+        from .formatting import restate
+
+        for text in (
+            "배포하지 마세요",
+            "월요일 아니면 화요일",
+            "세 시 아니 월요일",
+            "아니 그건 두세요",
+        ):
+            self.assertEqual(restate(text), text)
+
+    @patch("stt.tray.commit_text")
     def test_unsafe_direct_results_only_open_review(self, commit):
         for reason in ("missing", "limit", "timeout", "empty"):
             self.tray.idle()
             self.tray.toggle()
-            self.utterance("limit" if reason == "limit" else "silence")
-            if reason == "empty":
-                self.tray.lines = ["[인식되지 않은 구간]"]
+            self.utterance(
+                "limit" if reason == "limit" else "silence",
+                "" if reason == "empty" else "확인",
+            )
             if reason == "timeout":
                 self.tray.limit.timeout.emit()
             else:
@@ -296,7 +340,8 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(self.tray.review.isVisible())
             self.assertFalse(self.tray.review.can_replace())
             self.tray.review.reject()
-        commit.assert_not_called()
+            self.assertEqual(commit.call_count, int(reason in ("missing", "timeout")))
+            commit.reset_mock()
 
     @patch("stt.tray.commit_text", side_effect=OSError)
     def test_failed_commit_keeps_review(self, commit):

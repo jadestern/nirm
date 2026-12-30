@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 
+from . import formatting
 from .input_method import commit_text, focused_context
 from .review import Review
 
@@ -286,6 +287,7 @@ class VoiceTray(QSystemTrayIcon):
             self.review.reject()
         if self.epoch:
             self.write(op="stop")
+            self.sent = []
             self.idle()
 
     def write(self, **request):
@@ -321,7 +323,7 @@ class VoiceTray(QSystemTrayIcon):
             self.finish_draft()
 
     def review_timeout(self):
-        self.direct = False
+        self.blocked = "녹음 시간 제한 · 이미 입력한 문장을 확인하세요."
         self.finish_draft()
 
     def finish_draft(self):
@@ -334,6 +336,18 @@ class VoiceTray(QSystemTrayIcon):
             self.write(op="finish")
 
     def begin(self, *, draft, direct=False):
+        self.sent = []
+        self.blocked = ""
+        self.rules = {}
+        if direct or not draft:
+            try:
+                self.rules = formatting.dictionary(
+                    formatting.SPELLING.read_text(encoding="utf-8")
+                )
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                self.showMessage(APP_NAME, "표기 사전을 읽지 못해 원문을 사용합니다.")
         self.context = focused_context() if direct or not draft else ""
         self.direct = direct
         self.serial += 1
@@ -389,24 +403,21 @@ class VoiceTray(QSystemTrayIcon):
                 "인식을 중단했습니다." if missing else "받아쓴 내용이 없습니다.",
             )
             return
-        self.review = Review(" ".join(lines))
-        if (
-            self.direct
-            and not missing
-            and not any(
-                "[24초 경계 확인]" in line or "[인식되지 않은 구간]" in line
-                for line in lines
-            )
-            and QApplication.activeWindow() is None
-            and not self.menu.isVisible()
-        ):
-            try:
-                commit_text(self.context, self.review.editor.toPlainText())
-                self.review.mark_committed()
-            except OSError:
+        original = " ".join(lines)
+        self.review = Review(original)
+        if self.direct:
+            if self.blocked or missing:
                 self.review.heading.setText(
-                    "Fcitx5 입력 확인 실패 · 원래 입력창을 확인한 뒤 필요하면 복사하세요."
+                    self.blocked
+                    or "일부 구간이 누락되었습니다. 이미 입력한 내용을 확인하세요."
                 )
+            elif self.sent:
+                self.review.mark_committed()
+                if self.review.editor.toPlainText() != " ".join(self.sent):
+                    self.review.heading.setText(
+                        "입력 후 정정된 부분이 있습니다. 수정본을 복사해 원래 문장을 교체하세요."
+                    )
+        self.sent = []
         self.review.finished.connect(self.review_closed)
         self.switch.setEnabled(False)
         self.draft_action.setEnabled(False)
@@ -434,7 +445,7 @@ class VoiceTray(QSystemTrayIcon):
             self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
         elif not self.finishing:
             self.status(
-                "녹음 중 · 클릭해서 입력"
+                "구간별 입력 중 · 클릭해서 완료"
                 if self.direct
                 else "초안 녹음 중 · 클릭해서 완료",
                 "#25e0b0",
@@ -481,16 +492,46 @@ class VoiceTray(QSystemTrayIcon):
                     if self.lines is None:
                         self.deliver(event)
                     else:
-                        text = single_line(event["text"]) or "[인식되지 않은 구간]"
-                        if event["end_reason"] == "limit":
-                            text += " [24초 경계 확인]"
-                        self.lines.append(text)
+                        self.append_segment(event)
             except (ValueError, TypeError, KeyError):
                 if self.lines is not None:
                     self.show_review(missing=True)
                 else:
                     self.stop_dictation()
                     self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
+
+    def append_segment(self, event):
+        text = single_line(event["text"])
+        unsafe = not text or event["end_reason"] == "limit"
+        text = text or "[인식되지 않은 구간]"
+        if event["end_reason"] == "limit":
+            text += " [24초 경계 확인]"
+        if not self.direct:
+            self.lines.append(text)
+            return
+        text = formatting.restate(text)
+        if self.lines and not self.blocked and not unsafe:
+            joined = self.lines[-1] + " " + text
+            revised = formatting.restate(joined)
+            if revised != joined:
+                self.lines[-1] = revised
+                self.blocked = "앞 구간을 정정했습니다. 검토창의 수정본을 복사해 원래 문장을 교체하세요."
+                return
+        self.lines.append(text)
+        if self.blocked:
+            return
+        if unsafe or QApplication.activeWindow() is not None or self.menu.isVisible():
+            self.blocked = "자동 입력을 중단했습니다. 이미 입력한 구간을 확인하세요."
+            return
+        result = formatting.spelling(text, self.rules)
+        try:
+            commit_text(self.context, (" " if self.sent else "") + result)
+        except OSError:
+            self.blocked = (
+                "Fcitx5 입력 확인 실패 · 원래 입력창을 확인한 뒤 필요하면 복사하세요."
+            )
+            return
+        self.sent.append(result)
 
     def deliver(self, event):
         text = single_line(event["text"]).rstrip(".").rstrip()
@@ -499,7 +540,7 @@ class VoiceTray(QSystemTrayIcon):
         if QApplication.activeWindow() is not None or self.menu.isVisible():
             return
         try:
-            commit_text(self.context, text + " ")
+            commit_text(self.context, formatting.spelling(text, self.rules) + " ")
         except OSError:
             self.write(op="stop")
             self.lines = [text]

@@ -126,3 +126,26 @@ def correction(before, after):
     if spelling(before, {source: target}) != after:
         return None
     return source, target
+
+
+# Only explicit restatements of the same kind. Leave ordinary negations alone.
+_RESTATE = re.compile(
+    r"(?<!\w)(?:(?P<day>[월화수목금토일]요일)|"
+    r"(?P<time>(?:오전 |오후 )?(?:[0-9]{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열) ?시))"
+    r"[.,!?]?\s+(?:아니|정정)[,.]?\s+"
+    r"(?P<new>(?(day)[월화수목금토일]요일|(?:오전 |오후 )?(?:[0-9]{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열) ?시))"
+    r"(?=(?:에|로|부터|까지|은|는|이야|입니다)?(?:\W|$))"
+)
+
+
+def restate(text):
+    def replace(match):
+        new = match["new"]
+        old = match["time"] or ""
+        if old.startswith(("오전 ", "오후 ")) and not new.startswith(
+            ("오전 ", "오후 ")
+        ):
+            return old[:3] + new
+        return new
+
+    return _RESTATE.sub(replace, text)
