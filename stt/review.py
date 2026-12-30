@@ -1,5 +1,9 @@
 """Local editable transcript. Only the explicit copy action touches the clipboard."""
 
+import ctypes
+from pathlib import Path
+
+import shiboken6
 from PySide6.QtCore import Qt, QTimer, QSaveFile, QIODevice
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
@@ -21,6 +25,7 @@ class Review(QDialog):
     def __init__(self, original):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle("stt · 초안 검토")
         self.resize(640, 420)
         self.original = original
@@ -114,9 +119,24 @@ class Review(QDialog):
         self.editor.textChanged.connect(self.preview_correction)
         self.rules.textChanged.connect(self.preview_correction)
 
+    def show_passively(self):
+        if QApplication.platformName() == "wayland":
+            path = Path(__file__).resolve().parents[1] / "target/review-layer.so"
+            try:
+                self.layer = ctypes.CDLL(str(path))
+            except OSError:
+                # A regular Wayland toplevel may take focus despite the Qt hint.
+                return False
+            self.winId()
+            configure = self.layer.configure_review
+            configure.argtypes = [ctypes.c_void_p]
+            configure.restype = None
+            configure(shiboken6.getCppPointer(self.windowHandle())[0])
+        self.show()
+        return True
+
     def mark_committed(self):
         self.committed = self.editor.toPlainText()
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle("stt · 입력 후 검토")
         self.heading.setText(
             "Fcitx5로 입력을 요청했습니다. 수정했다면 복사한 뒤 원래 문장을 선택해 붙여넣으세요."

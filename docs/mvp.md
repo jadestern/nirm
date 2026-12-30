@@ -71,3 +71,9 @@ PCM을 미리 준비해서 전송한 시점부터 단발 세션 종료까지의 
 `scripts/build-fcitx5` 후 `scripts/test-fcitx5`를 실행한다. Xvfb, xdotool, Electron 43, Fcitx5 GTK 모듈과 별도 세션 버스를 사용한다. 임시 사용자 경로에 애드온을 설치하고 실제 Electron 편집기에 한영 혼합 문장이 입력되는지, 두 번째 창에 이전 컨텍스트로 전송할 수 없는지, 일반 텍스트와 HTML 클립보드가 유지되는지 확인한다.
 
 애드온은 세션 버스 `org.fcitx.Fcitx5`의 `/stt`에서 `dev.stt.Input1`을 제공한다. `dev.stt.Dictation` 소유자만 Focus와 Commit을 사용할 수 있다. 동일 사용자의 다른 프로세스가 트레이 종료 중 해당 이름을 선점하는 것은 막지 못한다. 응답이 불명확하면 재전송하지 않는다. 음성 전사 플러그인은 이 인터페이스를 쓰지 않는다.
+
+## 검토창 포커스
+
+`scripts/build-review-layer`로 Qt 6용 모듈을 빌드한다. niri에서 검토창을 열기 전후 `niri msg focused-window`가 원래 앱을 가리키고 `niri msg layers`에서 stt-review가 처음에 none이고 클릭 시 on-demand로 전환되는지 확인한다. 직접 클릭할 때만 편집한다. 라이브러리가 없을 때는 트레이 메뉴에서 직접 열기 전까지 표시하지 않는지 확인한다.
+
+`scripts/test-fcitx5`는 격리된 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 입력을 확인한다. GTK 3용 PyGObject와 GTK·Qt용 Fcitx5 모듈이 필요하다. 개별 Wayland 앱과 터미널의 호환성은 별도 검증 대상이다.

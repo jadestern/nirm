@@ -261,7 +261,9 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(review.testAttribute(Qt.WA_ShowWithoutActivating))
         self.assertTrue(review.isVisible())
         review.editor.setPlainText("오늘 Docker Compose로 실행")
-        self.tray.toggle()
+        with patch.object(review, "activateWindow") as activate:
+            self.tray.toggle()
+            activate.assert_not_called()
         self.assertIs(self.tray.review, review)
         review.copy.click()
         self.assertEqual(commit.call_count, 1)
@@ -314,6 +316,20 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(self.tray.epoch)
         self.assertEqual(self.tray.review.editor.toPlainText(), "배포하지 마세요")
         self.assertEqual(self.app.clipboard().text(), "기존")
+
+    @patch("stt.review.Review.show_passively", return_value=False)
+    def test_review_without_layer_waits_for_click(self, _):
+        self.utterance()
+        self.tray.finish_draft()
+        self.dispatch(dict(kind="stopped"))
+        review = self.tray.review
+        self.assertTrue(review.testAttribute(Qt.WA_ShowWithoutActivating))
+        self.assertFalse(review.isVisible())
+        self.assertTrue(self.tray.open_review.isVisible())
+        self.tray.open_review.trigger()
+        self.assertTrue(review.isVisible())
+        review.reject()
+        self.assertFalse(self.tray.open_review.isVisible())
 
     def test_draft_learns_on_copy_by_default(self):
         from .review import Review

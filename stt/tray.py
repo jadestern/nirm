@@ -202,6 +202,8 @@ class VoiceTray(QSystemTrayIcon):
         self.loading = True
         self.start_listening = "--listen" in sys.argv
         self.menu = QMenu()
+        self.open_review = self.menu.addAction("검토창 열기", self.show_pending)
+        self.open_review.setVisible(False)
         self.draft_action = self.menu.addAction("초안 시작", self.toggle_draft)
         self.draft_action.setEnabled(False)
         self.switch = self.menu.addAction("준비 중…", self.quick_or_cancel)
@@ -296,8 +298,7 @@ class VoiceTray(QSystemTrayIcon):
             self.begin(draft=True, direct=True)
             return
         if self.review is not None:
-            self.review.raise_()
-            self.review.activateWindow()
+            self.showMessage(APP_NAME, "검토창에서 수정본을 복사하거나 닫아 주세요.")
         elif self.epoch and self.lines is None:
             self.stop_dictation()
         elif self.epoch:
@@ -414,9 +415,16 @@ class VoiceTray(QSystemTrayIcon):
             "#f9bd53",
             True,
         )
-        self.review.show()
+        if not self.review.show_passively():
+            self.open_review.setVisible(True)
+            self.showMessage(APP_NAME, "트레이 메뉴에서 검토창을 열 수 있습니다.")
+
+    def show_pending(self):
+        if self.review is not None:
+            self.review.show()
 
     def review_closed(self):
+        self.open_review.setVisible(False)
         self.review = None
         if not self.closing and self.worker.state() == QProcess.Running:
             self.idle()

@@ -15,5 +15,8 @@ sleep 1
 grep -iE "stt|fail|error" "$HOME/log" || true
 export PYTHONPATH="$PWD" XMODIFIERS=@im=fcitx
 export STT_TEST_BUS="$DBUS_SESSION_BUS_ADDRESS"
+export QT_IM_MODULE=fcitx
+/usr/bin/python fcitx5/editors.py gtk
+/usr/bin/python fcitx5/editors.py qt
 electron43 --ozone-platform=x11 --disable-gpu fcitx5/test.cjs
 '
