@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -eu
 root=$(realpath "$(dirname "$0")/..")
+if [[ ${1:-} == --tray ]]; then
+    cd "$root"
+    exec /usr/bin/python -m stt
+fi
 if busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Toggle 2>/dev/null; then
     exit 0
 fi

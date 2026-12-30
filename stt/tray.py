@@ -44,6 +44,10 @@ PHRASES = ROOT / "config/phrases.local.json"
 
 @ClassInfo(**{"D-Bus Interface": BUS_NAME})
 class Controls(QObject):
+    @Slot(result=str)
+    def State(self):
+        return self.parent().toolTip()
+
     @Slot()
     def Stop(self):
         self.parent().stop_dictation()
@@ -272,10 +276,10 @@ class VoiceTray(QSystemTrayIcon):
         self.loading = True
         self.start_listening = "--listen" in sys.argv
         self.menu = QMenu()
-        self.switch = self.menu.addAction("준비 중…", self.toggle)
-        self.switch.setEnabled(False)
         self.draft_action = self.menu.addAction("초안 시작", self.toggle_draft)
         self.draft_action.setEnabled(False)
+        self.switch = self.menu.addAction("준비 중…", self.quick_or_cancel)
+        self.switch.setEnabled(False)
         self.fast = self.menu.addAction("짧은 말 · 224ms")
         self.fast.setCheckable(True)
         self.boost = self.menu.addAction("개인 용어집")
@@ -361,6 +365,15 @@ class VoiceTray(QSystemTrayIcon):
         self.worker.write((json.dumps(request) + "\n").encode())
 
     def toggle(self):
+        if self.review is not None:
+            self.review.raise_()
+            self.review.activateWindow()
+        elif self.epoch and self.lines is None:
+            self.stop_dictation()
+        elif self.draft_action.isEnabled():
+            self.toggle_draft()
+
+    def quick_or_cancel(self):
         if not self.switch.isEnabled():
             return
         if self.epoch:
@@ -380,7 +393,7 @@ class VoiceTray(QSystemTrayIcon):
             self.warning.stop()
             self.finishing = True
             self.draft_action.setEnabled(False)
-            self.status("마지막 문장 확인 중 · 클릭해서 취소", "#f9bd53")
+            self.status("마지막 문장 확인 중 · 우클릭 메뉴에서 취소", "#f9bd53")
             self.write(op="finish")
 
     def begin(self, *, draft):
@@ -410,7 +423,7 @@ class VoiceTray(QSystemTrayIcon):
         self.finishing = False
         self.limit.stop()
         self.warning.stop()
-        self.switch.setText("듣기 시작")
+        self.switch.setText("빠른 입력 시작")
         self.draft_action.setText("초안 시작")
         for action in (
             self.switch,
@@ -420,7 +433,7 @@ class VoiceTray(QSystemTrayIcon):
             self.register,
         ):
             action.setEnabled(True)
-        self.status("마이크 꺼짐 · 클릭해서 듣기", "#b8c3d2", True)
+        self.status("마이크 꺼짐 · 클릭해서 초안 시작", "#b8c3d2", True)
 
     def show_review(self, *, missing=False):
         lines = self.lines
@@ -451,7 +464,7 @@ class VoiceTray(QSystemTrayIcon):
         if self.lines is None:
             self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
         elif not self.finishing:
-            self.status("초안 녹음 중 · 우클릭해서 완료", "#25e0b0")
+            self.status("초안 녹음 중 · 클릭해서 완료", "#25e0b0")
             self.warning.start(270000)
             self.limit.start(300000)
 

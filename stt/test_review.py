@@ -220,3 +220,22 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(
             self.app.clipboard().text(), "1. Docker Compose로 실행\n2. 이거 확인"
         )
+
+    def test_default_toggle_finishes_and_does_not_discard(self):
+        from .tray import Controls
+
+        self.tray.stop_dictation()
+        sent = []
+        self.tray.write = lambda **req: sent.append(req)
+        controls = Controls(self.tray)
+        controls.Toggle()
+        self.assertTrue(sent[-1]["draft"])
+        self.tray.toggle()
+        controls.Toggle()
+        self.assertEqual([r["op"] for r in sent], ["start", "finish"])
+        self.tray.switch.trigger()
+        self.assertEqual(sent[-1]["op"], "stop")
+        self.tray.switch.trigger()
+        self.assertFalse(sent[-1]["draft"])
+        controls.Toggle()
+        self.assertEqual(sent[-1]["op"], "stop")
