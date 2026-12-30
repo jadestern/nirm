@@ -1,4 +1,5 @@
 //! Native multiline review, with an explicit selection for every dictionary edit.
+use crate::learning::{Learning, Line};
 use crate::text::{self, Pair, SPELL, TERMS};
 use anyhow::{Result, ensure};
 use gpui::{
@@ -27,13 +28,13 @@ impl Sheet {
     pub async fn open(
         cx: &mut AsyncApp,
         original: String,
-        recent: bool,
+        lines: Vec<Line>,
         warning: bool,
         term: bool,
     ) -> Result<Self> {
         let guard = Rc::new(Guard {
             edited: Cell::new(Instant::now()),
-            dirty: Cell::new(!recent || warning),
+            dirty: Cell::new(lines.is_empty() || warning),
         });
         let state = guard.clone();
         let handle = cx
@@ -68,7 +69,7 @@ impl Sheet {
                     },
                     move |win, cx| {
                         let view = cx
-                            .new(|cx| Review::new(original, recent, warning, term, state, win, cx));
+                            .new(|cx| Review::new(original, lines, warning, term, state, win, cx));
                         cx.new(|cx| Root::new(view, win, cx))
                     },
                 )
@@ -92,6 +93,7 @@ struct Review {
     dict: bool,
     tools: bool,
     learn: bool,
+    learning: Learning,
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -107,17 +109,20 @@ enum Action {
     Register,
     Save,
     Choice(usize),
+    Recommend(bool),
+    Skip,
 }
 impl Review {
     fn new(
         original: String,
-        recent: bool,
+        lines: Vec<Line>,
         warning: bool,
         term: bool,
         guard: Rc<Guard>,
         win: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let recent = !lines.is_empty();
         let saved = text::read(SPELL).unwrap_or_default();
         let rules = text::rules(&saved).unwrap_or_default();
         let baseline = original
@@ -166,7 +171,7 @@ impl Review {
             ""
         }
         .into();
-        Self {
+        let mut view = Self {
             edit,
             dictionary,
             guard,
@@ -180,8 +185,11 @@ impl Review {
             term,
             dict: false,
             tools: false,
-            learn: true,
-        }
+            learn: false,
+            learning: Learning::new(lines),
+        };
+        view.detect(cx);
+        view
     }
     fn can_learn(&self, cx: &App) -> bool {
         let [pair] = self.pairs.as_slice() else {
@@ -193,6 +201,12 @@ impl Review {
     }
     fn detect(&mut self, cx: &App) {
         let rules = text::rules(&self.saved).unwrap_or_default();
+        self.learning.update(
+            &self.baseline,
+            &self.edit.read(cx).value(),
+            &rules,
+            &self.ignored,
+        );
         self.pairs = text::candidates(&self.baseline, &self.edit.read(cx).value())
             .into_iter()
             .filter(|(a, b)| !rules.iter().any(|(k, _)| k == a || k == b))
@@ -212,6 +226,13 @@ impl Review {
                 {
                     self.ignored.insert(pair.clone());
                 }
+                self.detect(cx);
+            }
+            Action::Skip => {
+                if let Some(rec) = self.learning.suggestions.first() {
+                    self.ignored.insert(rec.pair.clone());
+                    self.detect(cx);
+                }
             }
             Action::Close => w.remove_window(),
             Action::Learn => self.learn = !self.learn,
@@ -220,6 +241,7 @@ impl Review {
                 if self.learn && self.can_learn(cx) {
                     self.apply(Action::Register, w, cx)?;
                 }
+                self.learning.remember();
                 cx.write_to_clipboard(ClipboardItem::new_string(value));
                 w.remove_window();
             }
@@ -260,9 +282,27 @@ impl Review {
                 crate::desktop::notify("용어를 저장했습니다.");
                 w.remove_window();
             }
-            Action::Save | Action::Register => {
+            Action::Save | Action::Register | Action::Recommend(_) => {
                 let mut next = raw.clone();
-                if matches!(a, Action::Register) {
+                if let Action::Recommend(scoped) = a {
+                    ensure!(raw == self.saved, "편집한 표기 사전을 먼저 저장하세요.");
+                    let rec = self
+                        .learning
+                        .suggestions
+                        .first()
+                        .ok_or_else(|| anyhow::anyhow!("추천할 표기가 없습니다."))?;
+                    let (src, dst) = if scoped {
+                        rec.context
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("공통 문맥이 없습니다."))?
+                    } else {
+                        &rec.pair
+                    };
+                    if !next.is_empty() && !next.ends_with('\n') {
+                        next.push('\n');
+                    }
+                    next.push_str(&format!("{src} => {dst}"));
+                } else if matches!(a, Action::Register) {
                     ensure!(raw == self.saved, "편집한 표기 사전을 먼저 저장하세요.");
                     let selected: Vec<_> = self
                         .pairs
@@ -283,12 +323,20 @@ impl Review {
                 self.dict = false;
                 self.ignored.clear();
                 self.dictionary.update(cx, |s, c| s.set_value(next, w, c));
-                self.baseline = value
-                    .lines()
-                    .map(|l| text::spell(l, &rules))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.set(self.baseline.clone(), w, cx);
+                let update = |input: &str| {
+                    input
+                        .lines()
+                        .map(|l| text::spell(l, &rules))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let updated = update(&value);
+                self.baseline = if matches!(a, Action::Recommend(_)) {
+                    update(&self.baseline)
+                } else {
+                    updated.clone()
+                };
+                self.set(updated, w, cx);
                 self.detect(cx);
                 self.notice = "저장했습니다. 다음 받아쓰기에도 적용됩니다.".into();
             }
@@ -407,7 +455,7 @@ impl Render for Review {
         } else if self.term {
             "음성 인식에 사용할 단어나 짧은 구절을 적어 주세요."
         } else {
-            "문장에서 표기를 고치고 등록할 항목을 선택하세요. 10분 동안 편집하지 않으면 사라집니다."
+            "같은 표기를 두 번 고치면 추천합니다. 전체 복사한 교정은 최근 기록과 함께 10분간 기억합니다."
         };
         pane = pane.child(
             div()
@@ -422,6 +470,9 @@ impl Render for Review {
                     self.notice.clone()
                 }),
         );
+        let suggestion = (!self.dict)
+            .then(|| self.learning.suggestions.first())
+            .flatten();
         let height = if self.term {
             48.
         } else if self.tools {
@@ -430,7 +481,7 @@ impl Render for Review {
             310.
         } else {
             276.
-        };
+        } - if suggestion.is_some() { 86. } else { 0. };
         pane = pane.child(
             Textarea::new(if self.dict {
                 &self.dictionary
@@ -447,6 +498,47 @@ impl Render for Review {
                 .child(self.button("닫기", Action::Close, false, cx))
                 .child(self.button("저장", Action::Save, true, cx));
         } else {
+            if let Some(rec) = suggestion {
+                let (a, b) = &rec.pair;
+                let detail = rec
+                    .context
+                    .as_ref()
+                    .map(|(src, dst)| format!("{src}  →  {dst}"))
+                    .unwrap_or_else(|| "공통 문맥이 없어 전체 적용만 가능합니다".into());
+                pane = pane.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded(px(10.))
+                        .bg(rgb(0xe1f4ef))
+                        .p_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_color(rgb(0x00695f))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(format!(
+                                            "교정 추천  ·  {}회    {a}  →  {b}",
+                                            rec.count
+                                        )),
+                                )
+                                .child(div().truncate().text_size(px(13.)).child(detail)),
+                        )
+                        .when(rec.context.is_some(), |d| {
+                            d.child(self.button("이 문맥만", Action::Recommend(true), true, cx))
+                        })
+                        .child(self.button("항상 적용", Action::Recommend(false), false, cx))
+                        .child(self.button("제외", Action::Skip, false, cx)),
+                );
+            }
             let mut choices = div()
                 .id("pairs")
                 .flex_1()
@@ -479,7 +571,16 @@ impl Render for Review {
                     .items_center()
                     .child(choices)
                     .when(any, |d| {
-                        d.child(self.button("사전에 등록", Action::Register, true, cx))
+                        d.child(self.button(
+                            if suggestion.is_some() {
+                                "선택 항목 전체 적용"
+                            } else {
+                                "사전에 등록"
+                            },
+                            Action::Register,
+                            true,
+                            cx,
+                        ))
                     }),
             );
             footer = footer

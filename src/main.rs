@@ -5,6 +5,7 @@ mod desktop;
 mod dictation;
 mod engine;
 mod hotkey;
+mod learning;
 mod onnx;
 mod review;
 mod server;

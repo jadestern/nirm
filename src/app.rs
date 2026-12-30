@@ -48,7 +48,7 @@ use std::{
 use zbus::blocking::Connection;
 
 #[derive(Default)]
-struct History(VecDeque<(Instant, String, bool)>);
+struct History(VecDeque<(Instant, String, bool, crate::learning::Line)>);
 impl History {
     fn add(&mut self, lines: Vec<String>, warning: bool) {
         for line in lines {
@@ -72,7 +72,8 @@ impl History {
         if self.0.len() >= 10 {
             self.0.pop_front();
         }
-        self.0.push_back((Instant::now(), line, warning));
+        self.0
+            .push_back((Instant::now(), line, warning, Default::default()));
     }
     fn expire(&mut self) {
         self.0.retain(|p| p.0.elapsed().as_secs() < 600)
@@ -249,7 +250,12 @@ impl Voice {
         warning: bool,
         term: bool,
     ) {
-        match Sheet::open(cx, original, recent, warning, term).await {
+        let lines = if recent {
+            self.history.0.iter().map(|p| p.3.clone()).collect()
+        } else {
+            vec![]
+        };
+        match Sheet::open(cx, original, lines, warning, term).await {
             Ok(sheet) => self.sheet = Some(sheet),
             Err(_) => notify("검토창을 열지 못했습니다."),
         }
