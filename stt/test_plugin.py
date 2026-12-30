@@ -54,6 +54,28 @@ class Contract(unittest.TestCase):
             ["listening", "speech", "endpoint", "final", "stopped"],
         )
 
+    def test_utf8_byte_limit_before_final(self):
+        self.frames(5, 1)
+        self.frames(23, 0)
+        self.s.complete(dict(self.events[-1], kind="final", text="한" * 22000))
+        self.assertEqual(self.events[-2]["code"], "oversize")
+        self.assertEqual(self.events[-1]["kind"], "stopped")
+        self.assertFalse(any(e["kind"] == "final" for e in self.events))
+
+    def test_unread_stdout_is_bounded(self):
+        import os
+        from .plugin import OutputClosed, write_line
+
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        os.set_blocking(writer, False)
+        with self.assertRaises(BlockingIOError):
+            while True:
+                os.write(writer, bytes(4096))
+        with self.assertRaises(OutputClosed):
+            write_line(writer, b"{}\n", timeout=0.02)
+
     def test_late(self):
         self.s.request(dict(op="stop", epoch=1))
         self.s.complete(dict(kind="final", epoch=1, text="late"))

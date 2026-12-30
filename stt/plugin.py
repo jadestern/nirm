@@ -19,11 +19,38 @@ from .inference_client import Connection, connect, Overload
 
 VERSION = 1
 MAX_OUTSTANDING = 4
+MAX_LINE_BYTES = 65536
 CONFIG = Path(__file__).resolve().parents[1] / "config/phrases.local.json"
 
 
+def encode_line(event):
+    return (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+class OutputClosed(Exception):
+    """The host cannot read this session. Stop capture without sending more."""
+
+
+def write_line(fd, data, timeout=1.0):
+    if len(data) > MAX_LINE_BYTES:
+        raise OutputClosed
+    deadline = time.monotonic() + timeout
+    while data:
+        left = deadline - time.monotonic()
+        try:
+            if left <= 0 or not select.select([], [fd], [], left)[1]:
+                raise OutputClosed
+            # PIPE_BUF bytes can be written without blocking to a writable pipe.
+            sent = os.write(fd, data[: select.PIPE_BUF])
+        except OSError as exc:
+            raise OutputClosed from exc
+        if not sent:
+            raise OutputClosed
+        data = data[sent:]
+
+
 def send(kind, **fields):
-    print(json.dumps(dict(kind=kind, **fields), ensure_ascii=False), flush=True)
+    write_line(1, encode_line(dict(kind=kind, **fields)))
 
 
 class Decoder:
@@ -307,6 +334,9 @@ class Session:
         ):
             self.stop("inference")
             return
+        if len(encode_line(result)) > MAX_LINE_BYTES:
+            self.stop("oversize")
+            return
         self.emit(**result)
         self.outstanding.popleft()
         if self.single:
@@ -363,6 +393,10 @@ def serve(vad, decoder, session_type=Session):
                 and time.monotonic() >= session.deadline
             ):
                 session.timeout()
+    except OutputClosed:
+        # No more writes to a broken (or partially written) JSONL stream.
+        session.epoch = 0
+        raise SystemExit("STT output unavailable")
     finally:
         try:
             session.stop()
