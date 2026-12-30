@@ -70,7 +70,7 @@ def numbered_list(text):
 
 
 # Keep repeated numbers, negatives, corrections, and intentional emphasis intact.
-FILLER = re.compile(r"(?<!\S)(?:어+|음+|으음+|어음|으흠)[,，]?[ \t]+(?=\S)")
+FILLER = re.compile(r"(?<!\S)(?:어+|음+|으음+|으흠)[,，]?[ \t]+(?=\S)")
 REPEATABLE = (
     "이거 그거 저거 이걸 그걸 저걸 제가 저는 우리 우리가 저희가 저희는 "
     "그리고 그래서 그런데 그러면 일단 우선 이제 지금 여기 거기 이게 그게 "

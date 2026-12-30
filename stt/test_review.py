@@ -4,6 +4,8 @@ import json
 import os
 import unittest
 from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from pathlib import Path
 
 from PySide6.QtCore import QProcess, Qt
 from PySide6.QtTest import QTest
@@ -22,6 +24,8 @@ class ReviewTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch("stt.formatting.SPELLING", Path(folder) / "rules"))
         self.app.clipboard().setText("기존")
         with patch.object(QProcess, "start"), patch.object(VoiceTray, "show"):
             self.tray = VoiceTray()
@@ -179,6 +183,7 @@ class ReviewTests(unittest.TestCase):
             "세 시 세 시",
             "빨리 빨리",
             "음악 언어 어제",
+            "어음 발행 금지",
             "이거 이거라도",
             "이거\n이거",
             "어?",
@@ -196,3 +201,22 @@ class ReviewTests(unittest.TestCase):
             r.clean.click()
             self.assertEqual(r.editor.toPlainText(), r.original)
             r.reject()
+
+    def test_combined_edits_only_copy_on_confirmation(self):
+        from .review import Review
+        from .formatting import SPELLING
+
+        SPELLING.write_text("도커 컴포즈 => Docker Compose", encoding="utf-8")
+        raw = "첫째 음 도커 컴포즈로 실행 둘째 이거 이거 확인"
+        r = Review(raw)
+        r.show()
+        r.number.click()
+        r.clean.click()
+        self.assertEqual(
+            r.editor.toPlainText(), "1. Docker Compose로 실행\n2. 이거 확인"
+        )
+        self.assertEqual(self.app.clipboard().text(), "기존")
+        r.copy.click()
+        self.assertEqual(
+            self.app.clipboard().text(), "1. Docker Compose로 실행\n2. 이거 확인"
+        )
