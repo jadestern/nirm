@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QStandardPaths,
     QObject,
     Slot,
+    SLOT,
     ClassInfo,
     QSaveFile,
     QIODevice,
@@ -32,6 +33,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+
+from .review import Review
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "stt"
@@ -52,6 +55,47 @@ class Controls(QObject):
             tray.start_listening = not tray.start_listening
         else:
             tray.toggle()
+
+
+class Privacy(QObject):
+    """Discard pending text when the desktop announces a lock or suspend."""
+
+    def __init__(self, tray):
+        super().__init__(tray)
+        QDBusConnection.sessionBus().connect(
+            "org.freedesktop.ScreenSaver",
+            "",
+            "org.freedesktop.ScreenSaver",
+            "ActiveChanged",
+            self,
+            SLOT("active(bool)"),
+        )
+        system = QDBusConnection.systemBus()
+        system.connect(
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            self,
+            SLOT("active(bool)"),
+        )
+        system.connect(
+            "org.freedesktop.login1",
+            "",
+            "org.freedesktop.login1.Session",
+            "Lock",
+            self,
+            SLOT("locked()"),
+        )
+
+    @Slot(bool)
+    def active(self, value):
+        if value:
+            self.locked()
+
+    @Slot()
+    def locked(self):
+        self.parent().stop_dictation()
 
 
 def single_line(text):
@@ -163,7 +207,10 @@ def microphone(color, muted=False):
 class TranscriptOrder:
     """Check one continuous session before anything can reach the clipboard."""
 
-    def __init__(self):
+    def __init__(self, *, draft=False):
+        self.reasons = (
+            ("silence", "limit", "pause", "finish") if draft else ("silence",)
+        )
         self.spoken = self.ended = self.last_end = 0
         self.pending = deque()
         self.delivered = {}
@@ -189,7 +236,7 @@ class TranscriptOrder:
                 or start < self.last_end
                 or not 0 < end - start <= 384000
                 or len(self.pending) >= 4
-                or reason != "silence"
+                or reason not in self.reasons
             ):
                 raise ValueError
             self.ended, self.last_end = seq, end
@@ -213,13 +260,22 @@ class VoiceTray(QSystemTrayIcon):
     def __init__(self):
         super().__init__()
         self.epoch = self.serial = 0
-        self.order = None
+        self.order = self.lines = self.review = None
+        self.finishing = False
+        self.warning = QTimer(self, singleShot=True)
+        self.warning.timeout.connect(
+            lambda: self.showMessage(APP_NAME, "30초 뒤 초안을 마무리합니다.")
+        )
+        self.limit = QTimer(self, singleShot=True)
+        self.limit.timeout.connect(self.finish_draft)
         self.closing = False
         self.loading = True
         self.start_listening = "--listen" in sys.argv
         self.menu = QMenu()
         self.switch = self.menu.addAction("준비 중…", self.toggle)
         self.switch.setEnabled(False)
+        self.draft_action = self.menu.addAction("초안 시작", self.toggle_draft)
+        self.draft_action.setEnabled(False)
         self.fast = self.menu.addAction("짧은 말 · 224ms")
         self.fast.setCheckable(True)
         self.boost = self.menu.addAction("개인 용어집")
@@ -238,12 +294,15 @@ class VoiceTray(QSystemTrayIcon):
         env.insert("TRANSFORMERS_VERBOSITY", "error")
         env.insert("OMP_NUM_THREADS", "4")
         env.remove("PYTHONPATH")
+        env.insert("HF_HUB_OFFLINE", "1")
+        env.insert("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        self.worker.setWorkingDirectory(str(ROOT))
         self.worker.setProcessEnvironment(env)
         self.worker.setProcessChannelMode(QProcess.ForwardedErrorChannel)
         self.worker.readyReadStandardOutput.connect(self.receive)
         self.worker.finished.connect(self.failed)
         self.worker.errorOccurred.connect(self.failed)
-        self.worker.start(str(ROOT / "scripts/stt-plugin"), [])
+        self.worker.start(str(ROOT / ".venv/bin/python"), ["-m", "stt.standalone"])
         QApplication.instance().aboutToQuit.connect(self.shutdown)
 
     def status(self, text, color, muted=False):
@@ -291,42 +350,110 @@ class VoiceTray(QSystemTrayIcon):
 
     def stop_dictation(self):
         self.start_listening = False
+        if self.review is not None:
+            self.review.reject()
         if self.epoch:
-            self.toggle()
+            self.write(op="stop")
+            self.idle()
+
+    def write(self, **request):
+        request["epoch"] = self.epoch
+        self.worker.write((json.dumps(request) + "\n").encode())
 
     def toggle(self):
         if not self.switch.isEnabled():
             return
         if self.epoch:
-            request = dict(op="stop", epoch=self.epoch)
-            self.epoch = 0
-            self.order = None
+            self.stop_dictation()
         else:
-            self.serial += 1
-            self.epoch = self.serial
-            self.order = TranscriptOrder()
-            request = dict(
-                op="start",
-                source="mic",
-                epoch=self.epoch,
-                mode="continuous",
-                silence=7 if self.fast.isChecked() else 23,
-                glossary=self.boost.isChecked(),
-            )
-        self.boost.setEnabled(not self.epoch)
-        self.register.setEnabled(not self.epoch)
-        self.worker.write((json.dumps(request) + "\n").encode())
-        self.fast.setEnabled(not self.epoch)
-        if self.epoch:
-            self.switch.setText("듣기 중지")
-            self.status("연결 중", "#f9bd53")
+            self.begin(draft=False)
+
+    def toggle_draft(self):
+        if not self.epoch:
+            self.begin(draft=True)
         else:
-            self.idle()
+            self.finish_draft()
+
+    def finish_draft(self):
+        if self.lines is not None and not self.finishing:
+            self.limit.stop()
+            self.warning.stop()
+            self.finishing = True
+            self.draft_action.setEnabled(False)
+            self.status("마지막 문장 확인 중 · 클릭해서 취소", "#f9bd53")
+            self.write(op="finish")
+
+    def begin(self, *, draft):
+        self.serial += 1
+        self.epoch = self.serial
+        self.lines = [] if draft else None
+        self.order = TranscriptOrder(draft=draft)
+        self.write(
+            op="start",
+            source="mic",
+            mode="continuous",
+            draft=draft,
+            silence=7 if self.fast.isChecked() else 23,
+            glossary=self.boost.isChecked(),
+        )
+        for action in (self.boost, self.register, self.fast):
+            action.setEnabled(False)
+        self.draft_action.setEnabled(draft)
+        if draft:
+            self.draft_action.setText("초안 완료 및 검토")
+        self.switch.setText("초안 취소" if draft else "듣기 중지")
+        self.status("연결 중", "#f9bd53")
 
     def idle(self):
+        self.epoch = 0
+        self.order = self.lines = None
+        self.finishing = False
+        self.limit.stop()
+        self.warning.stop()
         self.switch.setText("듣기 시작")
-        self.switch.setEnabled(True)
+        self.draft_action.setText("초안 시작")
+        for action in (
+            self.switch,
+            self.draft_action,
+            self.fast,
+            self.boost,
+            self.register,
+        ):
+            action.setEnabled(True)
         self.status("마이크 꺼짐 · 클릭해서 듣기", "#b8c3d2", True)
+
+    def show_review(self, *, missing=False):
+        lines = self.lines
+        if missing and lines:
+            lines.append(f"[{len(lines) + 1}번째 구간부터 확인 필요]")
+        if missing and self.worker.state() == QProcess.Running:
+            self.write(op="stop")
+        self.idle()
+        if not lines:
+            self.showMessage(
+                APP_NAME,
+                "인식을 중단했습니다." if missing else "받아쓴 내용이 없습니다.",
+            )
+            return
+        self.review = Review(" ".join(lines))
+        self.review.finished.connect(self.review_closed)
+        self.switch.setEnabled(False)
+        self.draft_action.setEnabled(False)
+        self.status("초안 검토 중", "#f9bd53", True)
+        self.review.show()
+
+    def review_closed(self):
+        self.review = None
+        if not self.closing and self.worker.state() == QProcess.Running:
+            self.idle()
+
+    def on_listening(self):
+        if self.lines is None:
+            self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
+        elif not self.finishing:
+            self.status("초안 녹음 중 · 우클릭해서 완료", "#25e0b0")
+            self.warning.start(270000)
+            self.limit.start(300000)
 
     def receive(self):
         while self.worker.canReadLine():
@@ -354,14 +481,29 @@ class VoiceTray(QSystemTrayIcon):
                 elif not self.epoch or event["epoch"] != self.epoch:
                     continue
                 elif kind == "listening":
-                    self.status("듣는 중 · 클릭해서 중지", "#25e0b0")
+                    self.on_listening()
+                elif kind == "stopped" and self.finishing:
+                    self.show_review(
+                        missing=bool(
+                            self.order.pending or self.order.spoken != self.order.ended
+                        )
+                    )
                 elif kind in ("error", "stopped"):
                     raise ValueError
                 elif self.order.accept(event):
-                    self.deliver(event)
+                    if self.lines is None:
+                        self.deliver(event)
+                    else:
+                        text = single_line(event["text"]) or "[인식되지 않은 구간]"
+                        if event["end_reason"] == "limit":
+                            text += " [24초 경계 확인]"
+                        self.lines.append(text)
             except (ValueError, TypeError, KeyError):
-                self.stop_dictation()
-                self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
+                if self.lines is not None:
+                    self.show_review(missing=True)
+                else:
+                    self.stop_dictation()
+                    self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
 
     def deliver(self, event):
         text = single_line(event["text"]).rstrip(".").rstrip()
@@ -377,14 +519,18 @@ class VoiceTray(QSystemTrayIcon):
 
     def failed(self, *_):
         if not self.closing and self.switch.text() != "인식 중단":
+            if self.lines is not None:
+                self.show_review(missing=True)
             self.epoch = 0
             self.order = None
+            self.draft_action.setEnabled(False)
             self.switch.setEnabled(False)
             self.switch.setText("인식 중단")
             self.status("인식 중단 · 앱을 다시 실행하세요", "#fa736b", True)
 
     def shutdown(self):
         self.closing = True
+        self.stop_dictation()
         self.hide()
         self.worker.closeWriteChannel()
         if not self.worker.waitForFinished(1500):
@@ -407,6 +553,7 @@ def main():
     tray = VoiceTray()
     bus = QDBusConnection.sessionBus()
     controls = Controls(tray)
+    tray.privacy = Privacy(tray)
     if not bus.registerObject(
         "/Voice", controls, QDBusConnection.ExportAllSlots
     ) or not bus.registerService(BUS_NAME):

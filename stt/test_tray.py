@@ -60,7 +60,7 @@ class DictationTests(unittest.TestCase):
         from unittest.mock import Mock
         from stt.tray import TranscriptOrder, VoiceTray
 
-        tray = Mock(epoch=4, order=TranscriptOrder())
+        tray = Mock(epoch=4, order=TranscriptOrder(), lines=None, finishing=False)
         meta = dict(epoch=4, utterance=1, start=0, end=8192, end_reason="silence")
         final = dict(kind="final", text="창 닫아", **meta)
         events = [

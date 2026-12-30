@@ -1,0 +1,93 @@
+"""Offscreen Qt only. Tests must never use the desktop clipboard or microphone."""
+
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QProcess, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from .tray import VoiceTray
+
+
+class ReviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            cls.app = QApplication.instance() or QApplication([])
+        if cls.app.platformName() != "offscreen":
+            raise unittest.SkipTest("Requires offscreen clipboard")
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self.app.clipboard().setText("기존")
+        with patch.object(QProcess, "start"), patch.object(VoiceTray, "show"):
+            self.tray = VoiceTray()
+        self.tray.loading = False
+        self.tray.idle()
+        self.tray.write = lambda **request: None
+        self.tray.toggle_draft()
+        self.addCleanup(self.tray.stop_dictation)
+        self.addCleanup(self.tray.deleteLater)
+
+    def dispatch(self, *events):
+        worker = self.tray.worker
+        with (
+            patch.object(
+                worker, "canReadLine", side_effect=[True] * len(events) + [False]
+            ),
+            patch.object(
+                worker,
+                "readLine",
+                side_effect=[json.dumps(dict(e, epoch=1)).encode() for e in events],
+            ),
+        ):
+            self.tray.receive()
+
+    def utterance(self, reason="silence"):
+        meta = dict(utterance=1, start=0, end=16000, end_reason=reason)
+        self.dispatch(
+            dict(kind="speech", utterance=1),
+            dict(meta, kind="endpoint"),
+            dict(meta, kind="final", text="배포하지 마세요."),
+        )
+
+    @patch("stt.tray.paste_text")
+    def test_edit_and_explicit_copy_only(self, paste):
+        self.utterance()
+        self.tray.finish_draft()
+        self.dispatch(dict(kind="stopped"))
+        review = self.tray.review
+        QTest.keyClick(review.editor, Qt.Key_Return)
+        self.assertTrue(review.isVisible())
+        self.assertEqual(self.app.clipboard().text(), "기존")
+        review.editor.setPlainText("수정")
+        review.reset.click()
+        self.assertEqual(review.editor.toPlainText(), "배포하지 마세요.")
+        review.editor.setPlainText("수정")
+        review.copy.click()
+        self.assertIsNone(self.tray.review)
+        self.assertEqual(self.app.clipboard().text(), "수정")
+        paste.assert_not_called()
+
+    def test_cancel_discards_queued_events(self):
+        self.utterance()
+        self.tray.finish_draft()
+        self.tray.stop_dictation()
+        self.dispatch(dict(kind="stopped"))
+        self.tray.finish_draft()
+        self.assertIsNone(self.tray.review)
+        self.assertFalse(self.tray.epoch)
+        self.assertEqual(self.app.clipboard().text(), "기존")
+
+    def test_partial_review_marks_gap_and_expiry_discards(self):
+        self.utterance("limit")
+        self.dispatch(dict(kind="error", code="incomplete"))
+        review = self.tray.review
+        self.assertIn("24초 경계", review.original)
+        self.assertIn("2번째 구간", review.original)
+        review.expiry.timeout.emit()
+        self.assertIsNone(self.tray.review)
+        self.assertEqual(self.app.clipboard().text(), "기존")
