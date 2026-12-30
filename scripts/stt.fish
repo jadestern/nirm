@@ -8,14 +8,6 @@ function stt --description 'Nano 받아쓰기 초안 시작 및 완료'
     if test (count $argv) -gt 0
         set action $argv[1]
     end
-    if test "$action" = voxtype
-        if not functions -q stt_voxtype
-            echo 'Voxtype 관리 함수가 없습니다.' >&2
-            return 1
-        end
-        stt_voxtype $argv[2..-1]
-        return $status
-    end
     if test (count $argv) -gt 1
         echo 'stt help 로 사용법을 확인하세요.' >&2
         return 2
@@ -45,7 +37,6 @@ function stt --description 'Nano 받아쓰기 초안 시작 및 완료'
             echo 'stt tray     마이크를 끈 채 트레이 실행'
             echo 'stt status   현재 상태'
             echo 'stt cancel   녹음 또는 검토 중인 초안 폐기'
-            echo 'stt voxtype  기존 Voxtype 관리 함수'
         case '*'
             echo 'stt help 로 사용법을 확인하세요.' >&2
             return 2
