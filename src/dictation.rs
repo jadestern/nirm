@@ -77,6 +77,8 @@ pub struct Transcript {
     settled: HashMap<u64, u64>,
     pub lines: Vec<String>,
     pub last: String,
+    // Payload before transport, including an attempt rejected by Fcitx.
+    pub replay: Option<String>,
     pub blocked: bool,
 }
 impl Transcript {
@@ -91,6 +93,7 @@ impl Transcript {
             settled: HashMap::new(),
             lines: vec![],
             last: String::new(),
+            replay: None,
             blocked: false,
         }
     }
@@ -162,6 +165,7 @@ impl Transcript {
         if result.is_empty() {
             return None;
         }
+        self.replay = Some(result.clone());
         if !commit(&self.context, &result) {
             self.blocked = true;
             return None;
@@ -193,6 +197,7 @@ impl Transcript {
                 if let Some(prev) = self.lines.last_mut() {
                     *prev = text::join(prev, &raw)
                 }
+                self.replay = None;
                 self.blocked = true;
                 return Some(text::restate(&together));
             }
@@ -209,6 +214,9 @@ impl Transcript {
             } else {
                 format!(" {s}")
             };
+            if live {
+                self.replay = Some(s.clone());
+            }
             if commit(&self.context, &output) {
                 self.last = s.clone()
             } else {
@@ -254,6 +262,21 @@ mod tests {
         t.commit_press(|_, _| panic!("blocked"));
     }
     #[test]
+    fn rejected_press_retains_exact_attempt() {
+        let mut t = Transcript::new(
+            Mode::Push,
+            String::new(),
+            false,
+            text::rules("PTS => TTS").unwrap(),
+        );
+        t.lines = vec!["음, PTS.".into(), "확인해.".into()];
+        assert!(t.commit_press(|_, _| false).is_none());
+        assert_eq!(t.replay.as_deref(), Some("TTS 확인해"));
+        let mut quick = Transcript::new(Mode::Quick, "".into(), false, vec![]);
+        quick.deliver("기록 금지".into(), |_, _| false);
+        assert!(quick.replay.is_none());
+    }
+    #[test]
     fn ordering() {
         let mut o = Order::default();
         let s = json!({"kind":"speech","utterance":1});
@@ -291,6 +314,7 @@ mod tests {
         );
         t.deliver("실패".into(), |_, _| false);
         assert!(t.blocked);
+        assert_eq!(t.replay.as_deref(), Some("실패"));
         t.deliver("다음 문장".into(), |_, _| panic!("no retry"));
     }
     #[test]

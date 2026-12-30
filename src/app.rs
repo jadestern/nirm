@@ -13,6 +13,7 @@ pub enum Event {
     Toggle,
     Stop,
     Review,
+    Replay(u64),
     Clear,
     Draft,
     Quick,
@@ -77,6 +78,27 @@ impl History {
         self.0.retain(|p| p.0.elapsed().as_secs() < 600)
     }
 }
+struct Replay {
+    serial: u64,
+    created: Instant,
+    text: String,
+    attempted: Option<Instant>,
+}
+impl Replay {
+    fn available(&self) -> bool {
+        self.created.elapsed() < Duration::from_secs(600)
+            && self
+                .attempted
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
+    }
+    fn send(&mut self, serial: u64, send: impl FnOnce(&str) -> bool) -> Option<bool> {
+        if serial != self.serial || !self.available() {
+            return None;
+        }
+        self.attempted = Some(Instant::now());
+        Some(send(&self.text))
+    }
+}
 struct Voice {
     bus: Connection,
     status: Status,
@@ -87,6 +109,7 @@ struct Voice {
     serial: u64,
     transcript: Option<Transcript>,
     history: History,
+    replay: Option<Replay>,
     sheet: Option<Sheet>,
     caption: Option<WindowHandle<Caption>>,
     confirmation: Option<(WindowHandle<Caption>, Instant)>,
@@ -95,8 +118,19 @@ struct Voice {
     warned: bool,
 }
 impl Voice {
+    fn replay_id(&self) -> Option<u64> {
+        self.replay
+            .as_ref()
+            .filter(|r| r.available())
+            .map(|r| r.serial)
+    }
+    fn clear_recent(&mut self) {
+        self.history.0.clear();
+        self.replay = None;
+    }
     fn sync(&mut self) {
         self.menu.count = self.history.0.len();
+        self.menu.replay = self.replay_id();
         self.menu.review = self.sheet.is_some();
         let state = if !self.menu.ready {
             "모델 준비 중"
@@ -246,12 +280,25 @@ impl Voice {
             }
             notify("인식이 중단됐습니다. 입력한 내용을 확인하세요.");
         } else if t.blocked {
-            notify("자동 입력을 중단했습니다. 최근 받아쓰기에서 확인하세요.")
+            if !missing && t.replay.is_some() && !t.lines.iter().any(|l| text::warning(l)) {
+                notify("입력 여부를 확인한 뒤 트레이에서 ‘마지막 문장 다시 입력’을 선택하세요.")
+            } else {
+                notify("자동 입력을 중단했습니다. 받아쓰기 내용을 확인하세요.")
+            }
         }
         if t.lines.is_empty() {
             return;
         }
         if matches!(t.mode, Mode::Live | Mode::Push) {
+            self.replay = t
+                .replay
+                .filter(|_| !missing && !t.lines.iter().any(|l| text::warning(l)))
+                .map(|text| Replay {
+                    serial: self.serial,
+                    created: Instant::now(),
+                    text,
+                    attempted: None,
+                });
             self.history.add(t.lines, t.blocked || missing);
         } else {
             self.open(cx, t.lines.join(" "), false, missing || t.blocked, false)
@@ -387,7 +434,7 @@ impl Voice {
             Event::Exit | Event::Stop => {
                 self.listen = false;
                 self.cancel(cx);
-                self.history.0.clear();
+                self.clear_recent();
                 if let Some(s) = self.sheet.take() {
                     s.close(cx)
                 }
@@ -418,7 +465,20 @@ impl Voice {
             Event::Draft if self.menu.mode == Some(Mode::Draft) => self.finish(cx)?,
             Event::Quick if free && self.menu.ready => self.start(Mode::Quick)?,
             Event::Quick if self.transcript.is_some() => self.cancel(cx),
-            Event::Clear if free => self.history.0.clear(),
+            Event::Clear if free => self.clear_recent(),
+            Event::Replay(id) if free => {
+                if let Some(r) = self.replay.as_mut()
+                    && let Some(ok) = r.send(id, |s| {
+                        desktop::commit(&self.bus, &desktop::focus(&self.bus), s)
+                    })
+                {
+                    notify(if ok {
+                        "마지막 문장을 다시 입력하도록 요청했습니다."
+                    } else {
+                        "입력칸을 선택하고 다시 시도하세요. 이미 입력됐는지 먼저 확인하세요."
+                    });
+                }
+            }
             Event::Fast if free => self.menu.fast = !self.menu.fast,
             Event::Boost if free => self.menu.boost = !self.menu.boost,
             Event::Term if free => self.open(cx, String::new(), false, false, true).await,
@@ -437,6 +497,13 @@ impl Voice {
             }
             Event::Tick => {
                 self.history.expire();
+                if self
+                    .replay
+                    .as_ref()
+                    .is_some_and(|r| r.created.elapsed().as_secs() >= 600)
+                {
+                    self.replay = None;
+                }
                 if let Some(s) = self.sheet.as_ref() {
                     if s.guard.edited.get().elapsed().as_secs() >= 600 {
                         s.close(cx);
@@ -466,6 +533,7 @@ impl Voice {
             _ => {}
         }
         if before != self.menu
+            || self.menu.replay != self.replay_id()
             || self.menu.review != self.sheet.is_some()
             || self.menu.count != self.history.0.len()
             || self.menu.mode.is_some() && self.began.is_some() && before.state.contains("연결 중")
@@ -533,6 +601,7 @@ pub fn run(listen: bool) -> Result<()> {
         serial: 0,
         transcript: None,
         history: History::default(),
+        replay: None,
         sheet: None,
         caption: None,
         confirmation: None,
@@ -567,6 +636,24 @@ pub fn run(listen: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replay_only_once_for_current_result_and_window() {
+        let mut replay = Replay {
+            serial: 42,
+            created: Instant::now(),
+            text: "안녕".into(),
+            attempted: None,
+        };
+        assert_eq!(replay.send(41, |_| panic!()), None);
+        assert_eq!(replay.send(42, |_| false), Some(false));
+        assert_eq!(replay.send(42, |_| panic!()), None);
+        replay.attempted = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(replay.send(42, |s| s == "안녕"), Some(true));
+        assert_eq!(replay.send(42, |_| panic!()), None);
+        replay.created -= Duration::from_secs(601);
+        replay.attempted = None;
+        assert_eq!(replay.send(42, |_| panic!()), None);
+    }
     #[test]
     fn recent_ten() {
         let mut h = History::default();
