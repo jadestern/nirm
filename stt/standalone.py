@@ -2,15 +2,16 @@
 
 import time
 import numpy as np
-from .plugin import Session, main
+from .plugin import MAX_LINE_BYTES, Session, encode_line, main
 
 
 class TraySession(Session):
+    live = False
     draft = False
     finishing = False
 
     def stop(self, code=None):
-        self.finishing = self.draft = False
+        self.finishing = self.draft = self.live = False
         super().stop(code)
 
     def request(self, msg):
@@ -23,14 +24,71 @@ class TraySession(Session):
         super().request(msg)
         if msg.get("op") == "start":
             self.draft = msg.get("draft") is True and not self.single
+            self.live = self.draft and msg.get("live") is True
+            self.settle_at = self.last_partial = 0
+            self.last_level = 0.0
+
+    def on_frame(self, frame):
+        if not self.live or self.finishing:
+            return
+        self.last_level = max(self.last_level, float(np.sqrt(np.mean(frame * frame))))
+        if self.index % (3 * 512) == 0:
+            self.emit("level", epoch=self.epoch, rms=round(self.last_level, 5))
+            self.last_level = 0.0
+        if self.vad.speech >= 3:
+            self.settle_at = 0
+        elif self.settle_at and not self.vad.active:
+            # A short internal split is not itself permission to type.
+            if self.index == self.settle_at - (47 - 23) * 512:
+                self.emit("settled", epoch=self.epoch, utterance=self.seq, frames=23)
+            elif self.index >= self.settle_at:
+                self.emit("settled", epoch=self.epoch, utterance=self.seq, frames=47)
+                self.settle_at = 0
+
+        # Every 512 ms of speech. A newer preview replaces any queued preview.
+        if (
+            self.vad.speech >= 12
+            and not self.vad.quiet
+            and self.index - self.last_partial >= 16 * 512
+            and not self.outstanding
+        ):
+            self.preview(np.concatenate(self.vad.frames), partial=True)
+
+    def preview(self, samples, *, partial):
+        self.last_partial = self.index
+        self.decoder.submit(
+            dict(
+                kind="preview",
+                epoch=self.epoch,
+                utterance=self.seq,
+                mic=self.from_mic,
+                start=self.index - len(samples),
+                end=self.index,
+                caption=True,
+                partial=partial,
+            ),
+            samples,
+            {} if partial else self.terms,
+        )
 
     def submit(self, kind, start, samples, reason):
-        # In long drafts, prefer a 160 ms pause after 16 s to the 24 s hard cap.
-        if self.draft and kind == "preview" and len(samples) >= 16 * 16000:
+        # Bound repeated prefix decoding without cutting in the middle of speech.
+        split_seconds = 7 if self.live and self.vad.silence == 23 else 16
+        if self.draft and kind == "preview" and len(samples) >= split_seconds * 16000:
             self.vad.reset()
             kind, reason = "final", "pause"
-        if kind == "preview" and self.finishing:
-            return
+        if kind == "preview":
+            if self.finishing:
+                return
+            if self.live:
+                self.preview(samples, partial=False)
+                return
+        if self.live and reason in ("silence", "pause"):
+            # Count from the last voiced frame, independently of inference latency.
+            quiet = (
+                self.vad.silence if reason == "silence" else self.vad.trailing_frames
+            )
+            self.settle_at = self.index + (47 - quiet) * 512
         super().submit(kind, start, samples, reason)
 
     def finish(self):
@@ -60,6 +118,24 @@ class TraySession(Session):
             self.stop()
 
     def complete(self, result):
+        if result["kind"] == "preview":
+            if (
+                self.live
+                and not self.finishing
+                and result["epoch"] == self.epoch
+                and result["utterance"] == self.seq
+                and self.vad.active
+                and result["text"]
+                and len(encode_line(result)) <= MAX_LINE_BYTES
+            ):
+                self.emit(
+                    "preview",
+                    epoch=self.epoch,
+                    utterance=self.seq,
+                    end=result["end"],
+                    text=result["text"],
+                )
+            return
         super().complete(result)
         if self.finishing and not self.outstanding:
             self.stop()

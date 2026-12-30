@@ -100,3 +100,95 @@ class DraftTests(unittest.TestCase):
         self.frames(0, 5)
         self.assertEqual(self.events[-1]["end_reason"], "pause")
         self.assertFalse(self.vad.active)
+
+
+class LiveTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.decoder = Mock()
+        self.vad = Segmenter()
+        self.vad.session = Mock()
+        self.session = TraySession(
+            self.vad,
+            self.decoder,
+            lambda kind, **kw: self.events.append(dict(kind=kind, **kw)),
+        )
+        self.start = dict(
+            op="start", epoch=1, source="pcm", mode="continuous", draft=True, live=True
+        )
+        self.session.request(self.start)
+
+    def frames(self, prob, n):
+        self.vad.session.run.return_value = np.array(prob), self.vad.state
+        self.session.feed(b"\x00\x20" * (512 * n))
+
+    def kinds(self):
+        return [e["kind"] for e in self.events]
+
+    def test_continuous_preview_meter_and_settle_clock(self):
+        self.frames(1, 48)
+        jobs = [c.args[0] for c in self.decoder.submit.call_args_list]
+        self.assertEqual([job["end"] for job in jobs], [512 * 16, 512 * 32, 512 * 48])
+        self.assertTrue(all(job["partial"] for job in jobs))
+        self.assertEqual(self.events[-1]["rms"], 0.25)
+        self.session.complete(dict(jobs[-1], text="회의는 월요일"))
+        self.assertEqual(self.kinds()[-1], "preview")
+        self.assertFalse(self.session.outstanding)
+        self.frames(0, 23)
+        self.assertEqual(self.kinds()[-1], "endpoint")
+        self.session.complete(dict(jobs[-1], text="늦은 자막"))
+        self.assertEqual(self.kinds().count("preview"), 1)
+        self.frames(0, 23)
+        self.assertNotIn("settled", self.kinds())
+        self.frames(0, 1)
+        self.assertEqual(self.kinds()[-1], "settled")
+        self.frames(0, 50)
+        self.assertEqual(self.kinds().count("settled"), 1)
+
+    def test_resuming_speech_cancels_prior_soft_deadline(self):
+        self.frames(1, 25)
+        self.frames(0, 30)
+        self.frames(1, 25)
+        self.assertNotIn("settled", self.kinds())
+        self.frames(0, 47)
+        self.assertEqual(
+            [e["utterance"] for e in self.events if e["kind"] == "settled"], [2]
+        )
+
+    def test_preview_never_reopens_finished_or_restarted_session(self):
+        self.frames(1, 32)
+        old = dict(self.decoder.submit.call_args.args[0], text="이전")
+        self.session.request(dict(op="finish", epoch=1))
+        self.session.complete(old)
+        self.session.request(dict(self.start, epoch=2))
+        self.frames(1, 32)
+        self.session.complete(old)
+        self.assertNotIn("preview", self.kinds())
+
+    def test_draft_no_periodic_decoding(self):
+        self.session.request(dict(self.start, epoch=2, live=False))
+        self.frames(1, 64)
+        self.decoder.submit.assert_not_called()
+        self.assertNotIn("level", self.kinds())
+
+    def test_live_long_split_waits_for_real_silence(self):
+        self.frames(1, 220)
+        self.frames(0, 5)
+        self.assertEqual(self.events[-1]["end_reason"], "pause")
+        self.assertNotIn("settled", self.kinds())
+        self.frames(0, 18)
+        self.assertEqual(self.events[-1]["frames"], 23)
+        self.frames(0, 24)
+        self.assertEqual(self.events[-1]["frames"], 47)
+
+    def test_live_periodic_job_is_not_an_endpoint_and_has_no_terms(self):
+        self.session.terms = {"용어": 1}
+        self.frames(1, 32)
+        periodic = self.decoder.submit.call_args.args
+        self.assertTrue(periodic[0]["partial"])
+        self.assertFalse(periodic[2])
+        self.frames(0, 5)
+        end = self.decoder.submit.call_args.args
+        self.assertFalse(end[0]["partial"])
+        self.assertEqual(end[2], self.session.terms)
+        self.assertEqual(self.kinds().count("endpoint"), 0)

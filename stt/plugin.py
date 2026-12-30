@@ -115,9 +115,13 @@ class Decoder:
                 return
             if meta["kind"] == "preview":
                 # A failed speculative job cannot end the live recording.
-                if result["kind"] != "error":
+                if result["kind"] == "error":
+                    return
+                # Periodic greedy captions must never replace a glossary final.
+                if not meta.get("partial"):
                     self.cache = (key, text)
-                return
+                if not meta.get("caption"):
+                    return
             self.results.put(result)
         self.writer.sendall(b".")
 
@@ -249,6 +253,9 @@ class Session:
         else:
             raise ValueError
 
+    def on_frame(self, frame):
+        """Private tray hook. The public stt/1 session emits no partial events."""
+
     def feed(self, data, *, padding=0):
         self.buffer.extend(data)
         while self.source and len(self.buffer) >= 1024:
@@ -276,6 +283,7 @@ class Session:
             if before < 3 <= self.vad.speech:
                 self.seq += 1
                 self.emit("speech", epoch=self.epoch, utterance=self.seq)
+            self.on_frame(frame)
             if not res:
                 continue
             kind, samples, quiet = res

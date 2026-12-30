@@ -202,3 +202,18 @@ class DecoderTests(unittest.TestCase):
         d.submit(dict(meta, kind="final"), np.zeros(512), {})
         self.assertTrue(select.select([d.reader], [], [], 2)[0])
         self.assertEqual(d.results.get(timeout=1)["text"], "배포하지 마")
+
+    def test_periodic_hypothesis_cannot_become_final(self):
+        from .plugin import Decoder
+
+        infer = Mock(side_effect=["임시", "최종"])
+        decoder = Decoder(infer)
+        self.addCleanup(decoder.close)
+        meta = dict(epoch=1, utterance=1, start=0, end=512)
+        decoder.submit(
+            dict(meta, kind="preview", partial=True, caption=True), np.zeros(512), {}
+        )
+        self.assertEqual(decoder.results.get(timeout=2)["text"], "임시")
+        decoder.submit(dict(meta, kind="final"), np.zeros(512), {"최종": 2})
+        self.assertEqual(decoder.results.get(timeout=2)["text"], "최종")
+        self.assertEqual(infer.call_count, 2)
