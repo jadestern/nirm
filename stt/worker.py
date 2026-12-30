@@ -23,6 +23,7 @@ def prefixes(tokenizer, terms, weight):
 
 def load(weights):
     import torch
+    from .generation import MAX_NEW_TOKENS, checked_transcript, classify
 
     model_id = "CohereLabs/cohere-transcribe-2.0"
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
@@ -45,16 +46,25 @@ def load(weights):
             for term, weight in phrases.items():
                 updated.update(prefixes(processor.tokenizer, [term], weight))
             bias, weights = updated, phrases
-        inputs = processor.apply_transcription_request(x, language="ko").to(
-            model.device, dtype=model.dtype
-        )
         options = dict(num_beams=5, sequence_bias=bias) if boost and bias else {}
-        outputs = model.generate(**inputs, max_new_tokens=96, **options)
-        return processor.decode(
-            outputs,
-            skip_special_tokens=True,
-            audio_chunk_index=inputs["audio_chunk_index"],
-        )[0]
+
+        def generate(samples):
+            inputs = processor.apply_transcription_request(samples, language="ko").to(
+                model.device, dtype=model.dtype
+            )
+            outputs = model.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, **options)
+            # VAD accepts at most 24s. This model processes that in a single row.
+            if len(outputs) != 1:
+                raise ValueError("Unexpected audio splitting")
+            ids = outputs[0, inputs["decoder_input_ids"].shape[-1] :].tolist()
+            text = processor.decode(
+                outputs,
+                skip_special_tokens=True,
+                audio_chunk_index=inputs["audio_chunk_index"],
+            )[0]
+            return classify(text, ids, model.generation_config.eos_token_id)
+
+        return checked_transcript(generate, x)
 
     return torch.inference_mode()(infer)
 

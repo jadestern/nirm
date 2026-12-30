@@ -155,3 +155,28 @@ class Contract(unittest.TestCase):
         self.frames(23, 0)
         self.assertEqual(self.events[-1]["kind"], "endpoint")
         self.assertEqual(self.events[-1]["utterance"], 5)
+
+
+class DecoderTests(unittest.TestCase):
+    def test_incomplete_preview_then_successful_final(self):
+        from .plugin import Decoder
+        from .generation import Incomplete
+        from threading import Event
+        import select
+
+        started = Event()
+
+        def infer(x, **kw):
+            if not started.is_set():
+                started.set()
+                raise Incomplete("token_limit")
+            return "배포하지 마"
+
+        d = Decoder(infer)
+        self.addCleanup(d.close)
+        meta = dict(epoch=1, utterance=1, start=0, end=512)
+        d.submit(dict(meta, kind="preview"), np.zeros(512), {})
+        self.assertTrue(started.wait(1))
+        d.submit(dict(meta, kind="final"), np.zeros(512), {})
+        self.assertTrue(select.select([d.reader], [], [], 2)[0])
+        self.assertEqual(d.results.get(timeout=1)["text"], "배포하지 마")

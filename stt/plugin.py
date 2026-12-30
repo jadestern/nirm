@@ -13,6 +13,7 @@ import threading
 import time
 
 import numpy as np
+from .generation import Incomplete
 from .worker import Segmenter, load, start_microphone
 
 VERSION = 1
@@ -35,12 +36,14 @@ class Decoder:
         self.reader, self.writer = socket.socketpair()
         self.closed = False
         self.cache = None
+        self.generation = 0
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
 
     def clear(self):
         with self.cv:
             self.pending.clear()
+            self.generation += 1
             self.cache = None
 
     def submit(self, meta, samples, terms):
@@ -60,22 +63,27 @@ class Decoder:
                 if self.closed:
                     return
                 meta, samples, terms = self.pending.popleft()
-            key = meta["epoch"], meta["utterance"], meta["end"]
+                generation, cached = self.generation, self.cache
+                self.cache = None
+            key = meta["epoch"], meta["utterance"], meta["start"], meta["end"]
             try:
-                cached = self.cache
                 if cached and cached[0] == key:
                     text = cached[1]
                 else:
                     text = self.infer(samples, boost=bool(terms), phrases=terms).strip()
-                if meta["kind"] == "preview":
-                    self.cache = (key, text)
+                result = dict(meta, text=text)
+            except Exception as exc:
+                code = "incomplete" if isinstance(exc, Incomplete) else "inference"
+                result = dict(kind="error", epoch=meta["epoch"], code=code)
+            with self.cv:
+                if self.closed or generation != self.generation:
                     continue
-                self.cache = None
-                self.results.put(dict(meta, text=text))
-            except Exception:
-                self.results.put(
-                    dict(kind="error", epoch=meta["epoch"], code="inference")
-                )
+                if meta["kind"] == "preview":
+                    # A failed speculative job cannot end the live recording.
+                    if result["kind"] != "error":
+                        self.cache = (key, text)
+                    continue
+                self.results.put(result)
             self.writer.sendall(b".")
 
     def close(self):
