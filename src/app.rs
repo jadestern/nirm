@@ -26,7 +26,7 @@ pub enum Event {
 }
 
 use crate::{
-    caption::{Caption, Stage},
+    caption::{Caption, DONE_END, DONE_HOLD, Stage},
     desktop::{self, Icon, Menu, Status, notify},
     dictation::{Transcript, clean},
     review::Sheet,
@@ -364,7 +364,7 @@ impl Voice {
         if self
             .confirmation
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed().as_millis() >= 1250)
+            .is_some_and(|(_, at)| at.elapsed() >= DONE_END)
             || matches!(
                 event,
                 Event::Toggle
@@ -445,7 +445,7 @@ impl Voice {
                         self.sheet = None;
                     }
                 }
-                if self.fade.is_some_and(|at| at.elapsed().as_millis() >= 1250) {
+                if self.fade.is_some_and(|at| at.elapsed() >= DONE_HOLD) {
                     self.display(cx, Stage::Listen, Some(""));
                 }
                 if let Some(at) = self.began

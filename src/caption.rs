@@ -7,7 +7,22 @@ use gpui::{
     prelude::*,
     *,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+pub const DONE_HOLD: Duration = Duration::from_millis(300);
+pub const DONE_END: Duration = Duration::from_millis(450);
+
+fn exit_progress(age: Duration, reduced: bool) -> f32 {
+    if age >= DONE_END {
+        return 1.;
+    }
+    if reduced || age <= DONE_HOLD {
+        return 0.;
+    }
+    let progress = (age - DONE_HOLD).as_secs_f32() / (DONE_END - DONE_HOLD).as_secs_f32();
+    sample(CLOSE, progress * (CLOSE.len() - 1) as f32 / FPS)
+}
+
 fn sample(track: &[f32], s: f32) -> f32 {
     let n = s.max(0.) * FPS;
     let i = n as usize;
@@ -164,11 +179,19 @@ impl Render for Caption {
             self.lettering
                 .update(&self.text, self.stable, self.reduced, now, win);
         }
-        let age = self.changed.elapsed().as_secs_f32();
+        let elapsed = now.duration_since(self.changed);
+        let age = elapsed.as_secs_f32();
+        let closing = self.push && self.stage == Stage::Done;
+        let exit = if closing {
+            exit_progress(elapsed, self.reduced)
+        } else {
+            0.
+        };
         let working = matches!(self.stage, Stage::Process | Stage::Finish);
         if !self.reduced
             && (working
                 || age < 0.26
+                || (closing && elapsed < DONE_END)
                 || self.resized.elapsed().as_secs_f32() < 0.36
                 || self.lettering.active(now)
                 || self.level_at.elapsed().as_secs_f32() < 0.11)
@@ -293,8 +316,31 @@ impl Render for Caption {
             .flex_col()
             .items_center()
             .justify_end()
-            .pb(px(3. + intro * 9.))
-            .opacity(intro)
+            .pb(px((3. + intro * 9.) * (1. - exit)))
+            .opacity(intro * (1. - exit))
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DONE_END, DONE_HOLD, Duration, exit_progress};
+
+    #[test]
+    fn confirmation_leaves_after_the_check_without_reversing() {
+        assert_eq!(exit_progress(DONE_HOLD, false), 0.);
+        assert_eq!(exit_progress(DONE_END, false), 1.);
+        let mut last = 0.;
+        for ms in 0..=500 {
+            let age = Duration::from_millis(ms);
+            let current = exit_progress(age, false);
+            assert!((last..=1.).contains(&current));
+            assert_eq!(
+                exit_progress(age, true),
+                if age < DONE_END { 0. } else { 1. }
+            );
+            last = current;
+        }
+        assert!((0.1..0.95).contains(&exit_progress(Duration::from_millis(375), false)));
     }
 }
