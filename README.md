@@ -102,7 +102,7 @@ STT_ENGINE=onnx scripts/stt-plugin </dev/null
 
 ### NVIDIA GPU 사용
 
-이 PC는 RTX 5070 Ti를 기본으로 사용한다. 새 설치는 위의 CPU용 ONNX 모델과 `enabled` 파일, NVIDIA 드라이버와 CUDA 13 라이브러리가 필요하다. 아래 명령은 저장소 안에 ONNX Runtime GPU와 cuDNN을 준비한다. 기존 가상환경과 시스템 설정은 바꾸지 않는다.
+이 PC의 기본 음성 인식은 ONNX CPU 6스레드다. `models/nano-onnx/enabled`만 활성화했고 CUDA 런타임은 선택 사항으로 남겨 두었다. GPU를 추가로 사용하려는 새 설치에는 위의 CPU용 ONNX 모델과 `enabled` 파일, NVIDIA 드라이버와 CUDA 13 라이브러리가 필요하다. 아래 명령은 저장소 안에 ONNX Runtime GPU와 cuDNN을 준비한다. 기존 가상환경과 시스템 설정은 바꾸지 않는다.
 
 ```sh
 scripts/prepare-cuda
@@ -111,7 +111,7 @@ STT_ENGINE=cuda scripts/stt-plugin </dev/null
 
 `ready`가 나오면 `touch models/nano-onnx/cuda/enabled` 후 트레이와 플러그인을 다시 시작한다. `STT_ENGINE=cuda`는 GPU를 명시적으로 시험할 때 사용한다. 자동 선택에서는 GPU 서버를 시작하거나 대기 상태에서 복원하지 못하면 해당 워커가 ONNX CPU로 전환한다. 추론 도중 연결을 잃으면 수음을 종료한다. CPU로 복귀하려면 `rm models/nano-onnx/cuda/enabled` 후 다시 시작한다.
 
-Silero, 음성 특징 추출과 개인 용어 탐색은 CPU에서 실행한다. 이 PC에서는 마지막 요청부터 10초간 새 작업이 없으면 인식 서버가 GPU 상태를 시스템 RAM으로 옮겨 VRAM을 반환한다. 녹음 시작 또는 연속 모드의 새 발화를 감지하면 수음과 동시에 복원한다. 이미 녹음한 PCM을 즉시 보내면 첫 요청에 복원 시간이 추가된다. 지원하지 않는 드라이버에서는 GPU를 계속 사용한다.
+Silero, 음성 특징 추출과 개인 용어 탐색은 CPU에서 실행한다. CUDA를 활성화한 경우 마지막 요청부터 10초간 새 작업이 없으면 인식 서버가 GPU 상태를 시스템 RAM으로 옮겨 VRAM을 반환한다. 녹음 시작 또는 연속 모드의 새 발화를 감지하면 수음과 동시에 복원한다. 이미 녹음한 PCM을 즉시 보내면 첫 요청에 복원 시간이 추가된다. 지원하지 않는 드라이버에서는 GPU를 계속 사용한다.
 
 시간을 조절하려면 서버를 처음 시작하는 트레이나 플러그인에 `STT_CUDA_IDLE_SECONDS`를 초 단위로 지정한다. 0은 GPU 상주 모드다. 변경 전 트레이와 플러그인을 모두 닫고 기존 서버가 종료될 때까지 약 30초 기다린다. [한국어 정확도, 지연과 CPU 사용량 측정](docs/mvp.md#cuda와-cpu-비교)을 참고한다.
 

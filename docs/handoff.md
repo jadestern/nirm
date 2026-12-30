@@ -4,7 +4,7 @@
 
 ## 다음 세션에서 먼저 할 일
 
-작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 이 PC는 Cohere Transcribe 2 Nano ONNX FP32를 RTX 5070 Ti로 실행한다. 10초 동안 추론을 쉬면 [GPU 상태를 RAM에 보관](mvp.md#gpu-대기-메모리)하므로 대기 중에는 nvidia-smi에서 서버가 보이지 않는다. 화면은 GPUI로 그린다. `models/nano-onnx/enabled`와 `models/nano-onnx/cuda/enabled` 표시 파일로 [GPU 기본값](../README.md#nvidia-gpu-사용)을 설정했다. CPU 비교는 `STT_ENGINE=onnx`를 사용한다. 새 설치에는 [모델 변환](../README.md#nano-onnx-준비)이 필요하다. 기존 엔진은 `STT_ENGINE=torch`로 비교한다.
+작업 범위는 **STT만**이다. 저장소 루트에서 `AGENTS.md`, [README](../README.md), [검증 절차](mvp.md)를 읽는다. nirm은 별도 작업 중이므로 변경하지 않는다. niri 설정과 시스템 설정도 그대로 둔다. 이 PC는 **CPU 전용**으로 Cohere Transcribe 2 Nano ONNX FP32를 6스레드에서 실행한다. `models/nano-onnx/enabled`는 유지하고 `models/nano-onnx/cuda/enabled`는 제거했다. 트레이와 플러그인은 환경 변수 없이 CPU를 선택한다. 화면은 GPUI로 그린다. [CUDA 실행](../README.md#nvidia-gpu-사용)은 선택 사항이다. 새 설치에는 [모델 변환](../README.md#nano-onnx-준비)이 필요하다. 기존 엔진은 `STT_ENGINE=torch`로 비교한다.
 
 가장 먼저 **오른쪽 Ctrl 누름 → 실물 마이크 → 실시간 자막 → 키 해제 → 정리한 문장을 Codex에 한 번 입력 → 트레이에서 최근 받아쓰기 검토**를 한 번에 검증할 것. 각 부분은 시험했으나 최신 코드로 전체 흐름을 실측하지 않았다. 현재 사용자가 검토창을 편집하고 있을 수 있다. 상태 확인 전 트레이를 종료하지 않는다.
 

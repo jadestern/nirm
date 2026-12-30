@@ -27,6 +27,10 @@ busctl --user --json=short call dev.stt.Dictation /Voice dev.stt.Dictation State
 - 임시 홈, 독립 D-Bus와 Xvfb 안의 Wayland 세션에서 모의 parec로 합성 한국어 PCM 4개를 시간에 맞춰 보냈다. Rust 트레이 → GPUI 자막 → Nano CPU → Fcitx5 → Qt 입력란에서 요일 정정, 이어 말하기, 추임새 제거, 사전 적용과 마침표 없는 입력 3건을 확인했다. 종료 후 창이 뜨지 않고 메뉴에서 최근 3건을 열 수 있었다. 편집기에서 단어를 바꿔 Ctrl+S로 임시 사전에 등록했다. 실물 마이크와 사용자 앱은 별도 확인 대상이다.
 - 아래 Qt 트레이와 Python 워커 전용 시험 및 지연 수치는 기존 구현의 검증 기록이다. 두 구현은 Fcitx5 애드온을 공유한다. 모델 공유는 같은 엔진을 선택한 경우에만 가능하다.
 
+## CPU 전용 기본 설정 확인
+
+이 PC의 현재 기본값은 ONNX CPU FP32 6스레드다. `STT_ENGINE`을 지정하지 않고 트레이를 재시작한 뒤 공개 플러그인으로 합성 한국어 PCM을 전사했다. `asr-onnx.sock`의 서버가 트레이 워커의 자식이고 응답이 `device=cpu`, `backend=onnx-v1`인지 확인했다. 전사 전후 해당 PID에 CUDA 라이브러리가 로드되지 않았고 NVIDIA 연산 프로세스 목록에도 없었다. 아래 GPU 측정은 선택 사항인 CUDA 모드의 검증 기록이다.
+
 ## GPU 대기 메모리
 
 `src/server/standby.rs`는 [NVIDIA CUDA 체크포인트 API](https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__CHECKPOINT.html)를 공유 추론 서버 자신에게만 사용한다. 추론 큐가 비고 마지막 요청 후 기본 10초가 지나면 인식 상태를 시스템 메모리에 보존한다. 서버는 GPU를 쓸 수 없어도 소켓과 요청 처리를 유지한다. 워커는 마이크를 연 직후와 새 발화 시작 때 디코더 스레드로 복원을 요청한다. 오디오가 먼저 도착해도 추론 전에 복원한다. 복원에 실패했다는 명시적인 응답을 받았을 때만 자동 모드에서 같은 요청을 CPU로 보낸다.
