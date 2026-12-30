@@ -398,10 +398,8 @@ class VoiceTray(QSystemTrayIcon):
             self.write(op="stop")
         self.idle()
         if not lines:
-            self.showMessage(
-                APP_NAME,
-                "인식을 중단했습니다." if missing else "받아쓴 내용이 없습니다.",
-            )
+            if missing:
+                self.showMessage(APP_NAME, "인식을 중단했습니다.")
             return
         original = " ".join(lines)
         self.review = Review(original)

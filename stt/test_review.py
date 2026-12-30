@@ -227,6 +227,26 @@ class ReviewTests(unittest.TestCase):
             self.app.clipboard().text(), "1. Docker Compose로 실행\n2. 이거 확인"
         )
 
+    def test_repeated_silent_toggles_return_to_idle_without_notifications(self):
+        from .tray import Controls
+
+        self.tray.stop_dictation()
+        controls = Controls(self.tray)
+        with patch.object(self.tray, "showMessage") as notify:
+            for _ in range(4):
+                controls.Toggle()
+                controls.Toggle()
+                controls.Toggle()  # Still waiting for the worker to finish.
+                self.dispatch(dict(kind="stopped"))
+                self.assertFalse(self.tray.epoch)
+                self.assertIsNone(self.tray.review)
+            notify.assert_not_called()
+
+    def test_worker_error_without_text_still_notifies(self):
+        with patch.object(self.tray, "showMessage") as notify:
+            self.dispatch(dict(kind="error"))
+            notify.assert_called_once_with("stt", "인식을 중단했습니다.")
+
     def test_default_toggle_finishes_and_does_not_discard(self):
         from .tray import Controls
 
