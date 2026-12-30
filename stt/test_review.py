@@ -890,3 +890,46 @@ class ReviewTests(unittest.TestCase):
         self.tray.toggle()
         self.utterance(text="월요일")
         commit.assert_called_once_with("ctx", "월요일")
+
+    @patch("stt.caption.monotonic")
+    def test_caption_motion_interrupt_and_sleep(self, clock):
+        from .caption import Caption
+
+        clock.return_value = 10.0
+        c = Caption()
+        self.addCleanup(c.deleteLater)
+        c.reduced = False
+        c.open()
+        c.display("듣는 중", "👋 회의는", partial=True)
+        clock.return_value = 10.1
+        x = c.extent(10.1)
+        self.assertTrue(0 < x < 1)
+        c.listening()
+        self.assertAlmostEqual(x, c.extent(10.1))
+        clock.return_value = 11.0
+        c.tick()
+        self.assertFalse(c.animation.isActive())
+        c.meter(0.15)
+        self.assertTrue(c.animation.isActive())
+        self.assertTrue(0 < c.bars(11.05)[-1] < 1)
+        c.display("듣는 중", "👋 회의는", partial=True)
+        c.display("듣는 중", "👋 회의는 화요일", partial=True)
+        self.assertEqual(c.split, 6)
+        c.display("입력 요청 완료", "👋 회의는 화요일", fade=True)
+        c.hide()
+        self.assertFalse(c.animation.isActive())
+        self.assertFalse(c.fade.isActive())
+
+    @patch.dict(os.environ, STT_REDUCED_MOTION="1")
+    def test_static_caption(self):
+        from .caption import Caption
+
+        c = Caption()
+        self.addCleanup(c.deleteLater)
+        c.open()
+        c.meter(0.1)
+        c.display("정리 중", "오늘은 화요일")
+        self.assertFalse(c.animation.isActive())
+        self.assertEqual(c.extent(0), 1)
+        self.assertFalse(c.grab().isNull())
+        c.hide()
