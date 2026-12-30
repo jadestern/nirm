@@ -91,3 +91,34 @@ class ReviewTests(unittest.TestCase):
         review.expiry.timeout.emit()
         self.assertIsNone(self.tray.review)
         self.assertEqual(self.app.clipboard().text(), "기존")
+
+    def test_dictionary_save_apply_restore_and_reload(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from .review import Review
+
+        with (
+            TemporaryDirectory() as root,
+            patch("stt.formatting.SPELLING", Path(root) / "rules"),
+        ):
+            original = "도커 컴포즈로 도커 확인. 새도커는 유지."
+            r = Review(original)
+            r.edit_rules.click()
+            r.rules.setPlainText(
+                "도커 => Docker\n도커 컴포즈 => Docker Compose\nDocker => 다른말"
+            )
+            r.save.click()
+            expected = "Docker Compose로 Docker 확인. 새도커는 유지."
+            self.assertEqual(r.editor.toPlainText(), expected)
+            r.editor.undo()
+            self.assertEqual(r.editor.toPlainText(), original)
+            r.rules.setPlainText("잘못된 입력")
+            r.save.click()
+            self.assertIn("1행", r.feedback.text())
+            other = Review(original)
+            self.assertEqual(other.editor.toPlainText(), expected)
+            other.reset.click()
+            self.assertEqual(other.editor.toPlainText(), original)
+            self.assertEqual(self.app.clipboard().text(), "기존")
+            r.reject()
+            other.reject()

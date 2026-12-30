@@ -1,6 +1,8 @@
 """Local editable transcript. Only the explicit copy action touches the clipboard."""
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QSaveFile, QIODevice
+from PySide6.QtGui import QTextCursor
+from . import formatting
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -17,12 +19,35 @@ class Review(QDialog):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("stt · 초안 검토")
-        self.resize(590, 340)
+        self.resize(640, 420)
         self.original = original
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 16)
         layout.setSpacing(12)
         layout.addWidget(QLabel("받아쓴 내용을 확인하고 수정하세요."))
+        tools = QHBoxLayout()
+        layout.addLayout(tools)
+        self.edit_rules = QPushButton("표기 사전…")
+        self.edit_rules.setCheckable(True)
+        tools.addWidget(self.edit_rules)
+        self.apply_rules = QPushButton("사전 적용")
+        tools.addWidget(self.apply_rules)
+        self.apply_rules.clicked.connect(self.apply_dictionary)
+        self.rules = QPlainTextEdit()
+        self.rules.setPlaceholderText(
+            "한 줄에 한 쌍씩 입력하세요. 예시\n도커 컴포즈 => Docker Compose\n엔진엑스 => nginx"
+        )
+        self.rules.setMaximumHeight(110)
+        layout.addWidget(self.rules)
+        self.save = QPushButton("사전 저장 후 적용")
+        self.save.clicked.connect(self.save_dictionary)
+        layout.addWidget(self.save)
+        for widget in (self.rules, self.save):
+            widget.hide()
+            self.edit_rules.toggled.connect(widget.setVisible)
+        self.feedback = QLabel()
+        self.feedback.setWordWrap(True)
+        layout.addWidget(self.feedback)
         self.editor = QPlainTextEdit(original)
         layout.addWidget(self.editor)
         self.notice = QLabel()
@@ -36,8 +61,9 @@ class Review(QDialog):
         discard.clicked.connect(self.reject)
         self.copy = QPushButton("복사 후 닫기")
         self.copy.clicked.connect(self.copy_once)
-        for button in (self.reset, discard, self.copy):
+        for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
+        for button in (self.reset, discard, self.copy):
             actions.addWidget(button)
         actions.insertStretch(1)
         self.warning = QTimer(self, singleShot=True)
@@ -50,7 +76,63 @@ class Review(QDialog):
         self.expiry.timeout.connect(self.reject)
         self.editor.textChanged.connect(self.changed)
         self.editor.cursorPositionChanged.connect(self.changed)
+        self.rules.textChanged.connect(self.changed)
         self.changed()
+        try:
+            self.saved = formatting.SPELLING.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self.saved = ""
+        except (OSError, UnicodeError):
+            self.feedback.setText("표기 사전을 읽을 수 없습니다. 원문을 유지합니다.")
+            self.edit_rules.setEnabled(False)
+            self.apply_rules.setEnabled(False)
+            return
+        self.rules.setPlainText(self.saved)
+        self.apply_dictionary()
+
+    def save_dictionary(self):
+        source = self.rules.toPlainText()
+        try:
+            formatting.dictionary(source)
+            path = formatting.SPELLING
+            path.parent.mkdir(exist_ok=True)
+            file = QSaveFile(str(path))
+            data = source.encode()
+            if (
+                not file.open(QIODevice.WriteOnly)
+                or file.write(data) != len(data)
+                or not file.commit()
+            ):
+                raise OSError(file.errorString())
+        except (ValueError, OSError) as exc:
+            self.feedback.setText(str(exc))
+            return
+        self.saved = source
+        self.edit_rules.setChecked(False)
+        self.apply_dictionary()
+
+    def apply_dictionary(self):
+        if not self.saved.strip():
+            self.feedback.setText("표기 사전에서 발음과 원하는 표기를 등록하세요.")
+            return
+        try:
+            rules = formatting.dictionary(self.saved)
+        except ValueError as exc:
+            self.feedback.setText(str(exc))
+            return
+        self.transform(lambda text: formatting.spelling(text, rules), "사전 적용")
+
+    def transform(self, operation, label):
+        text = self.editor.toPlainText()
+        result = operation(text)
+        if text == result:
+            self.feedback.setText(f"{label} · 바뀐 내용이 없습니다.")
+            return
+        cursor = self.editor.textCursor()
+        cursor.select(QTextCursor.Document)
+        cursor.insertText(result)
+        self.feedback.setText(f"{label} 완료 · Ctrl+Z로 한 단계 되돌릴 수 있습니다.")
+        self.editor.setFocus()
 
     def changed(self):
         text = self.editor.toPlainText()
