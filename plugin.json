@@ -1,0 +1,9 @@
+{
+  "name": "stt",
+  "protocol": "stt/1",
+  "command": "./scripts/stt-plugin",
+  "transport": "stdio-jsonl",
+  "sources": ["mic", "pcm"],
+  "modes": ["single", "continuous"],
+  "format": {"rate": 16000, "channels": 1, "encoding": "s16le"}
+}

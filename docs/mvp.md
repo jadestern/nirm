@@ -10,3 +10,7 @@
 - `.venv/bin/python -m unittest stt.test_worker`으로 무음과 발화 경계를 확인한다.
 - `.venv/bin/python stt/worker.py </dev/null`로 마이크 없이 모델 준비를 확인한다.
 - 실제 사용 검증에서는 같은 문장을 두 모드로 받아쓰고 누락, 오인식, 발화 끝부터 입력까지의 시간을 별도로 기록한다.
+
+## 플러그인 검증
+
+`.venv/bin/python -m unittest stt.test_worker stt.test_plugin`에서 상한 경계, 늦은 응답 폐기, 첫 프레임, 연속 전사를 확인한다. 이전 바이트 명령 인터페이스는 [stt/1](plugin.md)로 교체했다.

@@ -1,0 +1,71 @@
+import unittest
+from unittest.mock import Mock
+from .plugin import Session
+from .worker import Segmenter
+import numpy as np
+
+
+class Contract(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.d = Mock()
+        self.s = Session(
+            Segmenter(),
+            self.d,
+            lambda kind, **kw: self.events.append(dict(kind=kind, **kw)),
+        )
+        self.s.request(dict(op="start", epoch=1, source="pcm", mode="single"))
+
+    def frames(self, n, prob):
+        self.s.vad.session = Mock()
+        self.s.vad.session.run.return_value = np.array(prob), self.s.vad.state
+        self.s.feed(b"\0" * (1024 * n))
+
+    def test_caps(self):
+        for e, q in enumerate((0, 22, 23), 2):
+            self.s.request(dict(op="start", epoch=e, source="pcm", mode="single"))
+            self.frames(750 - q, 1)
+            self.frames(q, 0)
+            reason = [x for x in self.events if x["kind"] == "endpoint"][-1][
+                "end_reason"
+            ]
+            self.assertEqual(reason, "limit" if q < 23 else "silence")
+        self.assertEqual(
+            sum(
+                call.args[0]["kind"] == "final" for call in self.d.submit.call_args_list
+            ),
+            1,
+        )
+
+    def test_no_premature_listening(self):
+        self.s.feed(bytes(1023))
+        self.assertFalse(self.events)
+        self.s.feed(bytes(1))
+        self.assertEqual(self.events[0]["kind"], "listening")
+
+    def test_inflight(self):
+        self.frames(5, 1)
+        self.frames(23, 0)
+        self.s.request(dict(op="audio", data="AAA=", epoch=1))
+        self.s.complete(dict(kind="final", epoch=1, text="한글"))
+        self.s.complete(dict(kind="final", epoch=1, text="두 번"))
+        self.assertEqual(
+            [e["kind"] for e in self.events],
+            ["listening", "speech", "endpoint", "final", "stopped"],
+        )
+
+    def test_late(self):
+        self.s.request(dict(op="stop", epoch=1))
+        self.s.complete(dict(kind="final", epoch=1, text="late"))
+        self.assertEqual(self.events, [dict(kind="stopped", epoch=1)])
+        with self.assertRaises(ValueError):
+            self.s.request(dict(op="start", epoch=1, source="mic", mode="single"))
+
+    def test_continuous(self):
+        self.s.request(dict(op="start", epoch=2, source="pcm", mode="continuous"))
+        for _ in range(2):
+            self.frames(4, 1)
+            self.frames(23, 0)
+        self.assertEqual(
+            [x["utterance"] for x in self.events if x["kind"] == "endpoint"], [1, 2]
+        )

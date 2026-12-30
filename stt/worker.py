@@ -1,13 +1,9 @@
 """Local audio worker: Silero endpoints and incremental Cohere previews."""
 
-import json
 import os
 from pathlib import Path
-import queue
-import select
 import subprocess
 import sys
-import threading
 
 import numpy as np
 import onnxruntime as ort
@@ -61,10 +57,6 @@ def load(weights):
         )[0]
 
     return torch.inference_mode()(infer)
-
-
-def emit(kind, **fields):
-    print(json.dumps(dict(kind=kind, **fields)), flush=True)
 
 
 class Segmenter:
@@ -123,34 +115,6 @@ class Segmenter:
             return "preview", np.concatenate(self.frames), 0
 
 
-def decode(jobs, infer, config=None):
-    previous = None
-    loaded_epoch = None
-    phrases = {}
-    while True:
-        epoch, kind, audio = jobs.get()
-        try:
-            if (
-                previous is None
-                or previous[0] != epoch
-                or not np.array_equal(previous[1], audio)
-            ):
-                if epoch & 128 and loaded_epoch != epoch:
-                    phrases = json.loads(config.read_text()) if config.is_file() else {}
-                loaded_epoch = epoch
-                text = (
-                    infer(audio, boost=True, phrases=phrases)
-                    if epoch & 128
-                    else infer(audio)
-                ).strip()
-            previous = (epoch, audio) if kind == "preview" else None
-            if kind == "preview":
-                continue
-            emit(kind, epoch=epoch, text=text)
-        except Exception as exc:
-            emit("error", text=str(exc))
-
-
 def start_microphone(*, bufsize=1024):
     source = subprocess.check_output(
         ["pactl", "get-default-source"], text=True, timeout=2
@@ -181,62 +145,10 @@ def start_microphone(*, bufsize=1024):
     )
 
 
-def main():
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    vad = Segmenter()
-    config = Path(__file__).resolve().parent.parent / "config/phrases.local.json"
-    weights = json.loads(config.read_text()) if config.is_file() else {}
-    infer = load(weights)
-    infer(np.zeros(16000, np.float32), boost=bool(weights))
-    jobs = queue.Queue(maxsize=4)
-    threading.Thread(target=decode, args=(jobs, infer, config), daemon=True).start()
-    emit("ready")
-    mic = None
-    try:
-        while True:
-            inputs = [sys.stdin] + ([mic.stdout] if mic else [])
-            ready, _, _ = select.select(inputs, [], [])
-            if sys.stdin in ready:
-                command = sys.stdin.buffer.raw.read(4096)
-                if not command:
-                    break
-                # 0 pauses, bit 0 selects short endpoints, bit 7 enables phrase bias.
-                epoch = command[-1]
-                vad.silence = 7 if epoch & 1 else 23
-                if mic:
-                    mic.terminate()
-                    mic.wait()
-                    mic = None
-                vad.reset()
-                if epoch:
-                    try:
-                        mic = start_microphone()
-                    except (OSError, RuntimeError, subprocess.SubprocessError):
-                        emit("error")
-                        continue
-                    emit("listening", epoch=epoch)
-                continue
-            raw = mic.stdout.read(1024)
-            if len(raw) != 1024:
-                mic.terminate()
-                mic.wait()
-                mic = None
-                emit("error")
-                continue
-            frame = np.frombuffer(raw, "<i2").astype("float32") / 32768
-            result = vad.feed(frame)
-            if result:
-                kind, audio, _ = result
-                if kind == "preview" and not jobs.empty():
-                    continue
-                if jobs.full():
-                    raise RuntimeError("인식 대기열이 가득 찼습니다")
-                jobs.put((epoch, kind, audio))
-    finally:
-        if mic:
-            mic.terminate()
-            mic.wait()
-
-
 if __name__ == "__main__":
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from stt.plugin import main
+
     main()

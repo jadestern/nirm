@@ -1,0 +1,287 @@
+"""stt/1. A private JSON-lines subprocess. No UI, sockets on the network or text injection."""
+
+import base64
+from collections import deque
+import json
+import os
+from pathlib import Path
+import queue
+import select
+import socket
+import subprocess
+import threading
+import time
+
+import numpy as np
+from .worker import Segmenter, load, start_microphone
+
+VERSION = 1
+CONFIG = Path(__file__).resolve().parents[1] / "config/phrases.local.json"
+
+
+def send(kind, **fields):
+    print(json.dumps(dict(kind=kind, **fields), ensure_ascii=False), flush=True)
+
+
+class Decoder:
+    """Ordered finals, one replaceable preview, one GPU thread."""
+
+    def __init__(self, infer):
+        self.infer = infer
+        self.cv = threading.Condition()
+        self.pending = deque()
+        self.results = queue.SimpleQueue()
+        self.reader, self.writer = socket.socketpair()
+        self.closed = False
+        self.cache = None
+        self.thread = threading.Thread(target=self.run)
+        self.thread.start()
+
+    def clear(self):
+        with self.cv:
+            self.pending.clear()
+            self.cache = None
+
+    def submit(self, meta, samples, terms):
+        with self.cv:
+            if self.pending and self.pending[-1][0]["kind"] == "preview":
+                self.pending.pop()
+            if len(self.pending) >= 4:
+                return meta["kind"] == "preview"
+            self.pending.append((meta, samples, terms))
+            self.cv.notify()
+            return True
+
+    def run(self):
+        while True:
+            with self.cv:
+                self.cv.wait_for(lambda: self.closed or self.pending)
+                if self.closed:
+                    return
+                meta, samples, terms = self.pending.popleft()
+            key = meta["epoch"], meta["utterance"], meta["end"]
+            try:
+                cached = self.cache
+                if cached and cached[0] == key:
+                    text = cached[1]
+                else:
+                    text = self.infer(samples, boost=bool(terms), phrases=terms).strip()
+                if meta["kind"] == "preview":
+                    self.cache = (key, text)
+                    continue
+                self.cache = None
+                self.results.put(dict(meta, text=text))
+            except Exception:
+                self.results.put(
+                    dict(kind="error", epoch=meta["epoch"], code="inference")
+                )
+            self.writer.sendall(b".")
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.pending.clear()
+            self.cv.notify()
+
+        self.thread.join()
+        self.reader.close()
+        self.writer.close()
+
+
+class Session:
+    def __init__(self, vad, decoder, emit=send):
+        self.vad, self.decoder, self.emit = vad, decoder, emit
+        self.mic = None
+        self.last = 0
+        self.epoch = 0
+        self.buffer = bytearray()
+        self.terms = {}
+
+    def close_audio(self):
+        if self.mic is not None:
+            mic, self.mic = self.mic, None
+            mic.terminate()
+            try:
+                mic.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                mic.kill()
+                mic.wait()
+            mic.stdout.close()
+        self.buffer.clear()
+        self.source = None
+        self.vad.reset()
+
+    def stop(self, code=None):
+        e = self.epoch
+        self.epoch = 0
+        self.close_audio()
+        self.decoder.clear()
+        if e:
+            if code:
+                self.emit("error", epoch=e, code=code)
+            self.emit("stopped", epoch=e)
+
+    def request(self, msg):
+        e = msg.get("epoch")
+        op = msg.get("op")
+        if type(e) is not int or not 0 < e < 2**53:
+            raise ValueError
+        if op == "start":
+            source = msg.get("source")
+            delay = msg.get("silence", 23)
+            if (
+                e <= self.last
+                or source not in ("mic", "pcm")
+                or type(delay) is not int
+                or not 7 <= delay <= 40
+            ):
+                raise ValueError
+            if (
+                msg.get("mode") not in ("single", "continuous")
+                or type(msg.get("glossary", False)) is not bool
+            ):
+                raise ValueError
+            self.stop()
+            self.epoch = self.last = e
+            self.source = source
+            self.single = msg["mode"] == "single"
+            self.vad.silence = delay
+            self.index = self.seq = 0
+            self.terms = (
+                json.loads(CONFIG.read_text())
+                if msg.get("glossary") and CONFIG.exists()
+                else {}
+            )
+            if source == "mic":
+                self.mic = start_microphone(bufsize=0)
+            self.deadline = time.monotonic() + 5 if source == "mic" else None
+        elif e != self.epoch:
+            return
+        elif op == "drain" and self.single:
+            if self.source == "pcm":
+                self.stop("incomplete" if self.vad.active else None)
+            elif self.source == "mic":
+                raise ValueError
+        elif op == "stop":
+            self.stop()
+        elif op == "audio" and self.source is None:
+            return  # frames already in flight after a single endpoint
+        elif op == "audio" and self.source == "pcm":
+            self.feed(base64.b64decode(msg["data"], validate=True))
+        else:
+            raise ValueError
+
+    def feed(self, data):
+        self.buffer.extend(data)
+        while self.source and len(self.buffer) >= 1024:
+            if self.index == 0:
+                self.emit("listening", epoch=self.epoch)
+                self.deadline = None
+            frame = (
+                np.frombuffer(bytes(self.buffer[:1024]), "<i2").astype("float32")
+                / 32768
+            )
+            del self.buffer[:1024]
+            self.index += 512
+            was = self.vad.active
+            count = len(self.vad.frames) + 1
+            res = self.vad.feed(frame)
+            if not was and self.vad.active:
+                self.seq += 1
+                self.emit("speech", epoch=self.epoch, utterance=self.seq)
+            if not res:
+                continue
+            kind, samples, quiet = res
+            start = self.index - count * 512
+            meta = dict(
+                epoch=self.epoch,
+                utterance=self.seq,
+                start=start,
+                end=start + len(samples),
+            )
+            if kind == "final":
+                reason = "silence" if quiet >= self.vad.silence else "limit"
+                if self.single:
+                    self.close_audio()
+                self.emit("endpoint", **meta, end_reason=reason)
+                if self.single and reason == "limit":
+                    self.stop("limit")
+                    return
+                meta["end_reason"] = reason
+            if not self.decoder.submit(dict(meta, kind=kind), samples, self.terms):
+                self.stop("overload")
+                return
+
+    def complete(self, result):
+        if self.epoch != result["epoch"]:
+            return
+        if result["kind"] == "error":
+            self.stop(result["code"])
+            return
+        self.emit(**result)
+        if self.single:
+            self.stop()
+
+
+def serve(vad, decoder):
+    session = Session(vad, decoder)
+    send("ready", version=VERSION, rate=16000)
+    pending = bytearray()
+    try:
+        while True:
+            mic = session.mic
+            ready, _, _ = select.select(
+                [0, decoder.reader] + ([mic.stdout] if mic else []), [], [], 0.25
+            )
+            if 0 in ready:
+                chunk = os.read(0, 65536)
+                if not chunk:
+                    break
+                pending.extend(chunk)
+                while b"\n" in pending:
+                    line, _, pending = pending.partition(b"\n")
+                    try:
+                        req = json.loads(line)
+                        if not isinstance(req, dict):
+                            raise ValueError
+                        session.request(req)
+                    except (KeyError, ValueError, TypeError):
+                        if session.epoch:
+                            session.stop("invalid_request")
+                        else:
+                            send("error", code="invalid_request", epoch=0)
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                        session.stop("device")
+                if len(pending) > 131072:
+                    session.stop("oversize")
+                    break
+            if decoder.reader in ready:
+                for _ in decoder.reader.recv(256):
+                    session.complete(decoder.results.get())
+            if mic and mic is session.mic and mic.stdout in ready:
+                data = os.read(mic.stdout.fileno(), 1024)
+                if data:
+                    session.feed(data)
+                else:
+                    session.stop("device")
+            if (
+                session.epoch
+                and session.deadline
+                and time.monotonic() >= session.deadline
+            ):
+                session.stop("no_pcm")
+    finally:
+        session.stop()
+        decoder.close()
+
+
+def main():
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    vad = Segmenter()
+    infer = load({})
+    infer(np.zeros(16000, np.float32))
+    serve(vad, Decoder(infer))
+
+
+if __name__ == "__main__":
+    main()

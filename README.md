@@ -28,6 +28,19 @@ uv venv --python 3.12
 uv pip install --index https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match -r requirements.txt
 ```
 
-음성과 전사 결과를 앱에서 파일로 저장하지 않는다. 붙여넣기에 시스템 클립보드를 사용하므로 클립보드 관리자가 전사 내용을 기록할 수 있다. 64KiB 미만의 기존 텍스트만 복원을 시도하며 이미지 등은 유실될 수 있다.
+음성과 전사 결과를 앱에서 파일로 저장하지 않는다. 붙여넣기에 시스템 클립보드를 사용하므로 클립보드 관리자가 전사 내용을 기록할 수 있다. 64KiB 미만의 일반 텍스트만 복원을 시도한다. 이미지·서식 등 안전한 복원이 어려운 경우 입력을 중단한다.
 
 [인식 동작과 검증](docs/mvp.md)
+
+## 다른 앱에서 사용하기
+
+[플러그인 계약](docs/plugin.md)과 [매니페스트](plugin.json)를 제공한다. 호스트는 `scripts/stt-plugin`을 자식 프로세스로 한 번 실행한다. 마이크를 쓰지 않는 앱도 16kHz 모노 PCM을 전달할 수 있다. 트레이와 독립적이고, 전사 플러그인은 키보드나 클립보드에 쓰지 않는다.
+
+```python
+from stt.client import Client
+
+with Client() as stt:
+    text = stt.transcribe(pcm_bytes)
+```
+
+호스트 쪽은 Python 표준 라이브러리만 사용한다. 별도 프로젝트에서는 이 저장소를 PYTHONPATH에 추가하거나 실행 파일과 표준 입출력으로 직접 통신한다.

@@ -54,7 +54,9 @@ class Controls(QObject):
 
 def single_line(text):
     clean = " ".join(text.split())
-    return "".join(c for c in clean if not unicodedata.category(c).startswith("C"))
+    return "".join(
+        c for c in clean if c == "\u200d" or not unicodedata.category(c).startswith("C")
+    )
 
 
 def paste_shortcut():
@@ -87,15 +89,28 @@ def paste_shortcut():
 
 def paste_text(text):
     """Ghostty mangles some Hangul syllables typed through wtype; paste instead."""
+    # Refuse to overwrite rich or unavailable selections.
+    types = subprocess.run(["wl-paste", "--list-types"], capture_output=True, timeout=1)
     old = None
-    try:
+    if types.returncode == 0:
+        if any(
+            not (
+                t.lower().startswith(b"text/plain")
+                or t in (b"STRING", b"TEXT", b"UTF8_STRING", b"COMPOUND_TEXT")
+            )
+            for t in types.stdout.splitlines()
+        ):
+            raise OSError("클립보드에 서식 또는 파일이 있습니다")
         result = subprocess.run(
-            ["wl-paste", "--no-newline"], capture_output=True, timeout=1
+            ["wl-paste", "--no-newline"], capture_output=True, timeout=1, check=True
         )
-        if result.returncode == 0 and len(result.stdout) < 65536:
-            old = result.stdout
-    except (OSError, subprocess.SubprocessError):
-        pass
+        if len(result.stdout) >= 65536:
+            raise OSError("클립보드가 너무 큽니다")
+        old = result.stdout
+    elif (
+        b"No selection" not in types.stderr and b"Nothing is copied" not in types.stderr
+    ):
+        raise OSError("클립보드를 읽을 수 없습니다")
     subprocess.run(["wl-copy"], input=text.encode(), check=True, timeout=2)
 
     def restore():
@@ -176,7 +191,7 @@ class VoiceTray(QSystemTrayIcon):
         self.worker.readyReadStandardOutput.connect(self.receive)
         self.worker.finished.connect(self.failed)
         self.worker.errorOccurred.connect(self.failed)
-        self.worker.start(str(ROOT / ".venv/bin/python"), [str(ROOT / "stt/worker.py")])
+        self.worker.start(str(ROOT / "scripts/stt-plugin"), [])
         QApplication.instance().aboutToQuit.connect(self.shutdown)
 
     def status(self, text, color, muted=False):
@@ -230,13 +245,23 @@ class VoiceTray(QSystemTrayIcon):
     def toggle(self):
         if not self.switch.isEnabled():
             return
-        self.serial = self.serial % 63 + 1
-        self.epoch = 0 if self.epoch else self.serial * 2 + int(self.fast.isChecked())
-        if self.epoch and self.boost.isChecked():
-            self.epoch |= 128
+        if self.epoch:
+            request = dict(op="stop", epoch=self.epoch)
+            self.epoch = 0
+        else:
+            self.serial += 1
+            self.epoch = self.serial
+            request = dict(
+                op="start",
+                source="mic",
+                epoch=self.epoch,
+                mode="continuous",
+                silence=7 if self.fast.isChecked() else 23,
+                glossary=self.boost.isChecked(),
+            )
         self.boost.setEnabled(not self.epoch)
         self.register.setEnabled(not self.epoch)
-        self.worker.write(bytes([self.epoch]))
+        self.worker.write((json.dumps(request) + "\n").encode())
         self.fast.setEnabled(not self.epoch)
         if self.epoch:
             self.switch.setText("듣기 중지")
@@ -258,7 +283,7 @@ class VoiceTray(QSystemTrayIcon):
                 self.idle()
                 if self.start_listening:
                     self.toggle()
-            elif kind == "error":
+            elif kind == "error" and event["epoch"] == self.epoch:
                 if self.epoch:
                     self.toggle()
                 self.status("인식 오류 · 클릭해서 재시도", "#fa736b", True)
