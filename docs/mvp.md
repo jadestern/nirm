@@ -98,3 +98,5 @@ PCM을 미리 준비해서 전송한 시점부터 단발 세션 종료까지의 
 [fframes](https://github.com/dmtrKovalenko/fframes) 1.5.0으로 시간별 움직임을 계산한다. 실제 음량·텍스트·상태는 실행 중 결정한다. 개발 시 Rust 1.100.1에서 `cargo run --locked --manifest-path scripts/caption-motion/Cargo.toml | ruff format --stdin-filename stt/motion_curves.py - > target/curves.py` 후 생성물을 비교한다. Qt는 경과 시간으로 보간한다. 무음과 숨김 시에는 타이머가 멈춘다. `test_caption_motion_interrupt_and_sleep`과 `test_static_caption`에서 중간 반전, 한글과 이모지 조합, 동작 줄이기를 확인한다.
 
 한글 표기 교체와 띄어쓰기 변경, 복사 시 미저장을 `test_hangul_edits_and_spacing_require_explicit_registration`으로 검증한다. 한글끼리 바꾸는 경우에는 조사까지 임의로 잘라내지 않는다.
+
+`test_explicit_edits_are_script_independent`는 서로 다른 문자 체계, 한 글자, 기호가 포함된 기술명, 숫자 변경 제외를 검사한다. 복사 시 자동 등록 조건은 별도로 유지한다.

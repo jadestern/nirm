@@ -1,6 +1,7 @@
 """Deterministic, opt-in edits for local drafts only."""
 
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -143,39 +144,30 @@ _PUNCTUATION = ".,!?…:;()[]{}‘’“”'\""
 
 
 def _phrase_pair(left, right):
-    # Explicit candidates only. Do not guess where a Korean word ends
-    # and a particle begins when both spellings are Korean.
-    if left == right or not all(
-        2 <= len(term) <= 40
-        and re.fullmatch(
-            r"[가-힣A-Za-z][가-힣A-Za-z0-9_+-]*(?: [가-힣A-Za-z][가-힣A-Za-z0-9_+-]*){0,3}",
-            term,
-        )
-        for term in (left, right)
+    # Decide eligibility by the edit, independently of the copy-time policy.
+    # A recognizable particle boundary refines the candidate. It is optional.
+    match = _LATIN.fullmatch(left) or _LATIN.fullmatch(right)
+    if (
+        match
+        and match[2]
+        and all(v.endswith(match[2]) and len(v) > len(match[2]) for v in (left, right))
     ):
-        return None
-    if not re.search("[가-힣]", left + right) or re.findall(r"\d+", left) != re.findall(
-        r"\d+", right
-    ):
+        left, right = left.removesuffix(match[2]), right.removesuffix(match[2])
+    for value in (left, right):
+        if not 1 <= len(value) <= 30 or not any(ch.isalpha() for ch in value):
+            return None
+        if any(
+            not (
+                ch.isalnum()
+                or ch in " +_-.#"
+                or unicodedata.category(ch).startswith("M")
+            )
+            for ch in value
+        ):
+            return None
+    if left == right or re.findall(r"\d+", left) != re.findall(r"\d+", right):
         return None
     return left, right
-
-
-def _term_pair(left, right):
-    # Use the Latin side to distinguish a Korean ending from part of the word.
-    match = _LATIN.fullmatch(left) or _LATIN.fullmatch(right)
-    if not match:
-        return _phrase_pair(left, right)
-    suffix = match[2]
-    if not left.endswith(suffix) or not right.endswith(suffix):
-        return None
-    source, target = left.removesuffix(suffix), right.removesuffix(suffix)
-    if not all(
-        re.fullmatch(r"[가-힣]{2,30}|[a-zA-Z][a-zA-Z0-9_+-]{1,29}", term)
-        for term in (source, target)
-    ):
-        return None
-    return source, target
 
 
 def corrections(before, after):
@@ -201,9 +193,8 @@ def corrections(before, after):
 
 
 def _line_pairs(before, after):
-    single = correction(before, after)
-    if single:
-        yield single
+    if phrase := correction(before, after):
+        yield phrase
         return
     old, new = (
         [word.strip(_PUNCTUATION) for word in text.split()] for text in (before, after)
@@ -225,7 +216,7 @@ def _line_pairs(before, after):
         for left, right in zip(old[a:b], new[c:d]):
             if left == right:
                 continue
-            pair = _term_pair(left, right)
+            pair = _phrase_pair(left, right)
             if pair:
                 yield pair
 

@@ -954,3 +954,27 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(
             corrections("현재 무선 디버깅?", "현재 무선 디버깅?\n으로."), []
         )
+
+    def test_explicit_edits_are_script_independent(self):
+        from .formatting import corrections
+
+        for a, b in [
+            ("線", "선"),
+            ("無線", "无线"),
+            ("Αθήνα", "Athens"),
+            ("подкаст", "Podcast"),
+            ("Web App", "WebApp"),
+            ("C++", "C#"),
+            ("지피UI", "GPUI"),
+            ("cafe", "café"),
+        ]:
+            self.assertEqual(
+                corrections("앞 " + a + " 뒤.", "앞 " + b + " 뒤."), [(a, b)]
+            )
+        for a, b in [
+            ("A", "A B"),
+            ("이름", ""),
+            ("example@host.kr", "abc@host.kr"),
+            ("월 10일", "월 11일"),
+        ]:
+            self.assertEqual(corrections(a, b), [])
