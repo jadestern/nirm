@@ -91,4 +91,4 @@ PCM을 미리 준비해서 전송한 시점부터 단발 세션 종료까지의 
 
 `scripts/build-review-layer`로 Qt 6용 모듈을 빌드한다. niri에서 검토창을 열기 전후 `niri msg focused-window`가 원래 앱을 가리키고 `niri msg layers`에서 stt-review가 처음에 none이고 클릭 시 on-demand로 전환되는지 확인한다. 직접 클릭할 때만 편집한다. 라이브러리가 없어도 최근 받아쓰기는 메뉴를 한 번 누르면 열려야 한다. 별도 초안은 검토창 열기 메뉴에서 확인한다.
 
-`scripts/test-fcitx5`는 격리된 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 입력을 확인한다. GTK 3용 PyGObject와 GTK·Qt용 Fcitx5 모듈이 필요하다. 개별 Wayland 앱과 터미널의 호환성은 별도 검증 대상이다.
+`scripts/test-fcitx5`는 격리된 Xvfb에서 GTK 3 Entry, Qt 6 QLineEdit, Electron contenteditable 입력을 확인한다. 창 관리자가 없는 Xvfb에서 창 전환 중 입력 컨텍스트를 잃는 경우가 있어 테스트용 Fcitx5만 xcb·xim을 끄고 각 편집기의 D-Bus 입력 모듈을 시험한다. 실제 세션 설정과 애드온의 포커스 검증은 변경하지 않는다. GTK 3용 PyGObject와 GTK·Qt용 Fcitx5 모듈이 필요하다. 개별 Wayland 앱과 터미널의 호환성은 별도 검증 대상이다.
