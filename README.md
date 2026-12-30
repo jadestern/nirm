@@ -47,4 +47,4 @@ with Client() as stt:
 
 명령과 본문 사이에 수음 경계를 두려면 start에 `wait_for_silence`를 지정한다. [전환 규칙](docs/plugin.md)을 참고한다.
 
-호스트는 start의 `hints` 배열로 이번 세션에만 쓸 용어를 전달할 수 있다.
+호스트는 start의 `hints` 배열로 이번 세션에만 쓸 용어를 전달할 수 있다. single에서 이 옵션은 짧은 단어 인식을 위해 발성 앞뒤 소리를 더 보존한다.

@@ -106,3 +106,16 @@ class Contract(unittest.TestCase):
         for invalid in [[""], [123], ["수"] * 33, "잘못"]:
             with self.assertRaises(ValueError):
                 self.s.request(dict(start, epoch=4, hints=invalid))
+
+    def test_hinted_single_preserves_context(self):
+        start = dict(op="start", source="pcm", mode="single", silence=12)
+        self.s.request(dict(start, epoch=2, hints=["텍스트"]))
+        self.frames(28, 0)
+        self.frames(6, 1)
+        self.frames(12, 0)
+        self.assertEqual(self.events[-1]["start"], 6 * 512)
+        self.assertEqual(self.events[-1]["end"], 46 * 512)
+        self.s.request(dict(start, epoch=3))
+        self.assertEqual(
+            (self.s.vad.context_frames, self.s.vad.trailing_frames), (7, 5)
+        )

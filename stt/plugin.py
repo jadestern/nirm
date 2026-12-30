@@ -157,6 +157,10 @@ class Session:
             self.source = source
             self.single = msg["mode"] == "single"
             self.vad.silence = delay
+            # Keep additional acoustic context for short, hinted utterances.
+            short = self.single and bool(hints)
+            self.vad.context_frames = 23 if short else 7
+            self.vad.trailing_frames = min(delay, 12) if short else 5
             self.index = self.seq = 0
             self.guard = msg.get("wait_for_silence") is True
             self.silent_frames = 0

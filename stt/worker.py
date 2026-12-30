@@ -63,6 +63,8 @@ class Segmenter:
     # 512 samples = 32 ms; allow short pauses between Korean and English.
     def __init__(self, silence=23):
         self.silence = silence
+        self.context_frames = 7
+        self.trailing_frames = 5
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         path = (
@@ -94,7 +96,7 @@ class Segmenter:
         self.probability = prob.item()
         self.frames.append(frame)
         if not self.active:
-            self.frames = self.frames[-7:]
+            self.frames = self.frames[-self.context_frames :]
             if prob.item() < 0.5:
                 return
             self.active = True
@@ -104,7 +106,7 @@ class Segmenter:
         else:
             self.quiet += 1
         if self.quiet >= self.silence or len(self.frames) >= 750:
-            end = len(self.frames) - max(0, self.quiet - 5)
+            end = len(self.frames) - max(0, self.quiet - self.trailing_frames)
             result = (
                 ("final", np.concatenate(self.frames[:end]), self.quiet)
                 if self.speech >= 3
@@ -112,7 +114,7 @@ class Segmenter:
             )
             self.reset()
             return result
-        if self.quiet == 5 and self.speech >= 3:
+        if self.quiet == self.trailing_frames and self.speech >= 3:
             return "preview", np.concatenate(self.frames), 0
 
 
