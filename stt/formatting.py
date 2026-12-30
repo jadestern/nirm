@@ -83,3 +83,46 @@ REPEATED = re.compile(
 
 def clean_speech(text):
     return REPEATED.sub(r"\1", FILLER.sub("", text))
+
+
+def correction(before, after):
+    """Suggest only one reversible Korean-to-Latin term edit."""
+    if before == after or len(before) > 8192 or len(after) > 8192:
+        return None
+    if any(
+        marker in before
+        for marker in (
+            "구간부터 확인 필요]",
+            "[24초 경계 확인]",
+            "[인식되지 않은 구간]",
+        )
+    ):
+        return None
+    old, new = before.split(), after.split()
+    while old and new and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    i = 0
+    while i < min(len(old), len(new)) and old[i] == new[i]:
+        i += 1
+    if not (1 <= len(old) - i <= 3 and 1 <= len(new) - i <= 3):
+        return None
+    left, right = " ".join(old[i:]), " ".join(new[i:])
+    m = re.fullmatch(
+        r"([a-zA-Z][a-zA-Z0-9_+-]*(?: [a-zA-Z][a-zA-Z0-9_+-]*){0,2})("
+        + PARTICLE
+        + r"[.,!?]?)",
+        right,
+    )
+    if not m or not left.endswith(m[2]):
+        return None
+    source, target = left.removesuffix(m[2]), m[1]
+    if (
+        not re.fullmatch(r"[가-힣]{2,}(?: [가-힣]+){0,2}", source)
+        or len(source) > 30
+        or len(target) > 30
+    ):
+        return None
+    if spelling(before, {source: target}) != after:
+        return None
+    return source, target

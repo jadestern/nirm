@@ -239,3 +239,46 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(sent[-1]["draft"])
         controls.Toggle()
         self.assertEqual(sent[-1]["op"], "stop")
+
+    def test_learning_is_local_and_opt_in(self):
+        from .review import Review
+        from .formatting import SPELLING
+
+        raw = "오늘 도커 컴포즈로 실행"
+        corrected = "오늘 Docker Compose로 실행"
+        for enabled, action in [
+            (False, "copy"),
+            (True, "discard"),
+            (True, "decline"),
+            (True, "copy"),
+        ]:
+            r = Review(raw, learn=enabled)
+            r.show()
+            r.editor.setPlainText(corrected)
+            self.assertEqual(r.learn.isVisible(), enabled)
+            self.assertFalse(SPELLING.exists())
+            if action == "discard":
+                r.reject()
+            else:
+                if action == "decline":
+                    r.learn.click()
+                r.copy.click()
+        self.assertEqual(SPELLING.read_text(), "도커 컴포즈 => Docker Compose")
+        r = Review(raw)
+        self.assertEqual(r.editor.toPlainText(), corrected)
+        r.reject()
+
+    def test_ambiguous_or_sensitive_edits_are_skipped(self):
+        from .formatting import correction
+
+        self.assertEqual(
+            correction("엔진엑스에서 확인", "nginx에서 확인"), ("엔진엑스", "nginx")
+        )
+        for a, b in [
+            ("배포하지 말고", "배포해"),
+            ("이거 확인", "이거 user@example.org"),
+            ("비밀 키", "sk-secret-123456789012345678901234567890"),
+            ("코덱스 확인 후 도커", "Codex 확인 후 Docker"),
+            ("코덱스 [24초 경계 확인]", "Codex [24초 경계 확인]"),
+        ]:
+            self.assertIsNone(correction(a, b))

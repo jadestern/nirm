@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt, QTimer, QSaveFile, QIODevice
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -17,7 +18,7 @@ from . import formatting
 
 
 class Review(QDialog):
-    def __init__(self, original):
+    def __init__(self, original, *, learn=False):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("stt · 초안 검토")
@@ -62,6 +63,11 @@ class Review(QDialog):
         layout.addWidget(self.feedback)
         self.editor = QPlainTextEdit(original)
         layout.addWidget(self.editor)
+        self.learn = QCheckBox()
+        self.learn.hide()
+        self.learn.setChecked(learn)
+        layout.addWidget(self.learn)
+        self.candidate = None
         self.notice = QLabel()
         self.notice.setWordWrap(True)
         layout.addWidget(self.notice)
@@ -101,12 +107,38 @@ class Review(QDialog):
             return
         self.rules.setPlainText(self.saved)
         self.apply_dictionary()
+        if learn:
+            self.baseline = self.editor.toPlainText()
+            self.editor.textChanged.connect(self.preview_correction)
+            self.rules.textChanged.connect(self.preview_correction)
 
-    def save_dictionary(self):
-        source = self.rules.toPlainText()
+    def preview_correction(self):
+        self.candidate = None
+        self.learn.hide()
+        if self.rules.toPlainText() != self.saved:
+            return
+        pair = formatting.correction(self.baseline, self.editor.toPlainText())
+        if not pair:
+            return
+        try:
+            rules = formatting.dictionary(self.saved)
+        except ValueError:
+            return
+        if pair[0] in rules or len(rules) >= 256:
+            return
+        self.candidate = pair
+        self.learn.setText(f"복사할 때 사전에 저장  ·  {pair[0]} → {pair[1]}")
+        self.learn.show()
+
+    def store_rules(self, source):
         try:
             formatting.dictionary(source)
             path = formatting.SPELLING
+            current = path.read_text(encoding="utf-8") if path.exists() else ""
+            if current != self.saved:
+                raise ValueError(
+                    "외부에서 사전이 변경됐습니다. 다음 초안에서 다시 시도하세요."
+                )
             path.parent.mkdir(exist_ok=True)
             file = QSaveFile(str(path))
             data = source.encode()
@@ -118,10 +150,17 @@ class Review(QDialog):
                 raise OSError(file.errorString())
         except (ValueError, OSError) as exc:
             self.feedback.setText(str(exc))
-            return
+            return False
         self.saved = source
+        return True
+
+    def save_dictionary(self):
+        if not self.store_rules(self.rules.toPlainText()):
+            return
         self.edit_rules.setChecked(False)
         self.apply_dictionary()
+        self.baseline = self.editor.toPlainText()
+        self.preview_correction()
 
     def apply_dictionary(self):
         if not self.saved.strip():
@@ -167,6 +206,16 @@ class Review(QDialog):
 
     def copy_once(self):
         if self.isVisible() and self.copy.isEnabled():
+            if self.candidate and self.learn.isChecked():
+                source, target = self.candidate
+                updated = (
+                    self.saved.rstrip()
+                    + ("\n" if self.saved.strip() else "")
+                    + f"{source} => {target}"
+                )
+                if not self.store_rules(updated):
+                    self.learn.setChecked(False)
+                    return
             self.copy.setEnabled(False)
             QApplication.clipboard().setText(self.editor.toPlainText())
             self.accept()
