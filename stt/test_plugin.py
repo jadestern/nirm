@@ -96,3 +96,13 @@ class Contract(unittest.TestCase):
         self.assertEqual(
             [x["utterance"] for x in self.events if x["kind"] == "endpoint"], [1]
         )
+
+    def test_ephemeral_hints(self):
+        start = dict(op="start", source="pcm", mode="single")
+        self.s.request(dict(start, epoch=2, hints=["로컬"]))
+        self.assertEqual(self.s.terms, {"로컬": 2.0})
+        self.s.request(dict(start, epoch=3))
+        self.assertFalse(self.s.terms)
+        for invalid in [[""], [123], ["수"] * 33, "잘못"]:
+            with self.assertRaises(ValueError):
+                self.s.request(dict(start, epoch=4, hints=invalid))

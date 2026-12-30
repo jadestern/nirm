@@ -142,6 +142,16 @@ class Session:
                 or type(msg.get("wait_for_silence", False)) is not bool
             ):
                 raise ValueError
+            hints = msg.get("hints", [])
+            if (
+                not isinstance(hints, list)
+                or len(hints) > 32
+                or any(
+                    not isinstance(v, str) or not v.strip() or len(v) > 48
+                    for v in hints
+                )
+            ):
+                raise ValueError
             self.stop()
             self.epoch = self.last = e
             self.source = source
@@ -155,6 +165,7 @@ class Session:
                 if msg.get("glossary") and CONFIG.exists()
                 else {}
             )
+            self.terms.update(dict.fromkeys(hints, 2.0))
             if source == "mic":
                 self.mic = start_microphone(bufsize=0)
             self.deadline = time.monotonic() + 5 if source == "mic" else None

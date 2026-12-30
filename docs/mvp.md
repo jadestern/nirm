@@ -14,3 +14,5 @@
 ## 플러그인 검증
 
 `.venv/bin/python -m unittest stt.test_worker stt.test_plugin`에서 상한 경계, 늦은 응답 폐기, 첫 프레임, 재시작 시 무음 경계, 짧은 잡음 뒤 발화 번호, 연속 전사를 확인한다. 이전 바이트 명령 인터페이스는 [stt/1](plugin.md)로 교체했다.
+
+`test_ephemeral_hints`로 세션 간 어휘 분리와 크기 제한을 확인한다.
