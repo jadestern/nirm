@@ -286,8 +286,6 @@ class VoiceTray(QSystemTrayIcon):
         self.boost.setCheckable(True)
         self.boost.setChecked(PHRASES.is_file())
         self.boost.setVisible(self.boost.isChecked())
-        self.learn = self.menu.addAction("초안 수정 표기 자동 등록")
-        self.learn.setCheckable(True)
         self.register = self.menu.addAction("용어 등록…", self.add_term)
         self.menu.addSeparator()
         self.menu.addAction("종료", QApplication.quit)
@@ -450,7 +448,7 @@ class VoiceTray(QSystemTrayIcon):
                 "인식을 중단했습니다." if missing else "받아쓴 내용이 없습니다.",
             )
             return
-        self.review = Review(" ".join(lines), learn=self.learn.isChecked())
+        self.review = Review(" ".join(lines))
         self.review.finished.connect(self.review_closed)
         self.switch.setEnabled(False)
         self.draft_action.setEnabled(False)

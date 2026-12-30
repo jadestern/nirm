@@ -18,7 +18,7 @@ from . import formatting
 
 
 class Review(QDialog):
-    def __init__(self, original, *, learn=False):
+    def __init__(self, original):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("stt · 초안 검토")
@@ -65,7 +65,7 @@ class Review(QDialog):
         layout.addWidget(self.editor)
         self.learn = QCheckBox()
         self.learn.hide()
-        self.learn.setChecked(learn)
+        self.learn.setChecked(True)
         layout.addWidget(self.learn)
         self.candidate = None
         self.notice = QLabel()
@@ -107,10 +107,9 @@ class Review(QDialog):
             return
         self.rules.setPlainText(self.saved)
         self.apply_dictionary()
-        if learn:
-            self.baseline = self.editor.toPlainText()
-            self.editor.textChanged.connect(self.preview_correction)
-            self.rules.textChanged.connect(self.preview_correction)
+        self.baseline = self.editor.toPlainText()
+        self.editor.textChanged.connect(self.preview_correction)
+        self.rules.textChanged.connect(self.preview_correction)
 
     def preview_correction(self):
         self.candidate = None

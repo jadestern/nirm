@@ -240,25 +240,27 @@ class ReviewTests(unittest.TestCase):
         controls.Toggle()
         self.assertEqual(sent[-1]["op"], "stop")
 
-    def test_learning_is_local_and_opt_in(self):
+    def test_draft_learns_on_copy_by_default(self):
         from .review import Review
         from .formatting import SPELLING
 
         raw = "오늘 도커 컴포즈로 실행"
         corrected = "오늘 Docker Compose로 실행"
-        for enabled, action in [
-            (False, "copy"),
-            (True, "discard"),
-            (True, "decline"),
-            (True, "copy"),
-        ]:
-            r = Review(raw, learn=enabled)
-            r.show()
+        self.assertNotIn(
+            "초안 수정 표기 자동 등록", [a.text() for a in self.tray.menu.actions()]
+        )
+        for action in ("discard", "expire", "decline", "copy"):
+            self.tray.lines = [raw]
+            self.tray.show_review()
+            r = self.tray.review
             r.editor.setPlainText(corrected)
-            self.assertEqual(r.learn.isVisible(), enabled)
+            self.assertTrue(r.learn.isVisible())
+            self.assertTrue(r.learn.isChecked())
             self.assertFalse(SPELLING.exists())
             if action == "discard":
                 r.reject()
+            elif action == "expire":
+                r.expiry.timeout.emit()
             else:
                 if action == "decline":
                     r.learn.click()
