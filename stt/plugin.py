@@ -139,6 +139,7 @@ class Session:
             if (
                 msg.get("mode") not in ("single", "continuous")
                 or type(msg.get("glossary", False)) is not bool
+                or type(msg.get("wait_for_silence", False)) is not bool
             ):
                 raise ValueError
             self.stop()
@@ -147,6 +148,8 @@ class Session:
             self.single = msg["mode"] == "single"
             self.vad.silence = delay
             self.index = self.seq = 0
+            self.guard = msg.get("wait_for_silence") is True
+            self.silent_frames = 0
             self.terms = (
                 json.loads(CONFIG.read_text())
                 if msg.get("glossary") and CONFIG.exists()
@@ -174,7 +177,7 @@ class Session:
     def feed(self, data):
         self.buffer.extend(data)
         while self.source and len(self.buffer) >= 1024:
-            if self.index == 0:
+            if self.index == 0 and not self.guard:
                 self.emit("listening", epoch=self.epoch)
                 self.deadline = None
             frame = (
@@ -182,11 +185,20 @@ class Session:
                 / 32768
             )
             del self.buffer[:1024]
+            if self.guard:
+                self.vad.feed(frame)
+                self.silent_frames = (
+                    self.silent_frames + 1 if self.vad.probability < 0.35 else 0
+                )
+                if self.silent_frames >= 10:
+                    self.vad.reset()
+                    self.guard = False
+                continue
             self.index += 512
-            was = self.vad.active
+            before = self.vad.speech
             count = len(self.vad.frames) + 1
             res = self.vad.feed(frame)
-            if not was and self.vad.active:
+            if before < 3 <= self.vad.speech:
                 self.seq += 1
                 self.emit("speech", epoch=self.epoch, utterance=self.seq)
             if not res:

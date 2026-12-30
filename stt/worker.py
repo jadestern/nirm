@@ -91,6 +91,7 @@ class Segmenter:
             },
         )
         self.tail = frame[-64:]
+        self.probability = prob.item()
         self.frames.append(frame)
         if not self.active:
             self.frames = self.frames[-7:]

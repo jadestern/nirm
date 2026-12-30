@@ -69,3 +69,30 @@ class Contract(unittest.TestCase):
         self.assertEqual(
             [x["utterance"] for x in self.events if x["kind"] == "endpoint"], [1, 2]
         )
+
+    def test_guard_requires_new_boundary(self):
+        self.s.request(
+            dict(
+                op="start", epoch=2, source="pcm", mode="single", wait_for_silence=True
+            )
+        )
+        self.assertEqual(self.events.pop(), dict(kind="stopped", epoch=1))
+        self.frames(9, 0)
+        self.frames(8, 1)
+        self.frames(10, 0)
+        self.assertFalse(self.events)
+        self.frames(5, 1)
+        self.frames(23, 0)
+        self.assertEqual(
+            [x["kind"] for x in self.events], ["listening", "speech", "endpoint"]
+        )
+        self.assertEqual(self.events[-1]["start"], 0)
+
+    def test_noise_does_not_consume_utterance(self):
+        self.frames(2, 1)
+        self.frames(23, 0)
+        self.frames(4, 1)
+        self.frames(23, 0)
+        self.assertEqual(
+            [x["utterance"] for x in self.events if x["kind"] == "endpoint"], [1]
+        )

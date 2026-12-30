@@ -12,6 +12,7 @@
 
 - epoch는 한 프로세스 안에서 단조 증가하는 양의 정수다. 최댓값은 2^53−1이다. 새 start는 이전 세션을 취소한다. 이미 받은 이전 epoch의 결과도 호스트가 버린다.
 - mode는 single 또는 continuous다. silence는 32ms 단위의 7~40프레임, 기본 23이다. glossary를 켜면 로컬 용어집을 적용한다.
+- `wait_for_silence: true`를 지정하면 전환 중 발화를 버린다. 연속 10프레임(320ms) 무음 뒤 첫 프레임부터 listening과 샘플 번호를 시작한다. 마이크에서 5초 안에 준비되지 않으면 중단한다. 기본값은 false다.
 - listening은 첫 PCM, speech는 발성 시작, endpoint는 구간 종료다. final의 text만 사용한다. utterance는 세션 내 발화 ID, start와 end는 16kHz 샘플 인덱스 반개구간이다. end_reason은 silence 또는 limit이다. single은 상한에 잘리면 입력 없이 error로 끝난다.
 - 호스트가 `{"op":"stop","epoch":1}`을 보내면 남은 추론 결과를 무효화하고 stopped를 보낸다. single은 자동으로 끝난다. error 발생 시 code를 확인한다. 잘못된 명령은 수음 중이면 안전을 위해 세션을 종료한다. 장치가 없는 환경에서는 pcm만 사용한다.
 - 실패·무음·첫 발화 대기 제한은 호스트에서도 처리한다. 종료 시 stdin을 닫는다. stdout은 지속적으로 읽고 호스트에서 시간 제한을 둔다. 장시간 상주 시 모델은 GPU에 남는다.

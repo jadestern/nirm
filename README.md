@@ -44,3 +44,5 @@ with Client() as stt:
 ```
 
 호스트 쪽은 Python 표준 라이브러리만 사용한다. 별도 프로젝트에서는 이 저장소를 PYTHONPATH에 추가하거나 실행 파일과 표준 입출력으로 직접 통신한다.
+
+명령과 본문 사이에 수음 경계를 두려면 start에 `wait_for_silence`를 지정한다. [전환 규칙](docs/plugin.md)을 참고한다.
