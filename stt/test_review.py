@@ -24,6 +24,7 @@ class ReviewTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
+        self.enterContext(patch("stt.tray.focused_context", return_value="ctx"))
         folder = self.enterContext(TemporaryDirectory())
         self.enterContext(patch("stt.formatting.SPELLING", Path(folder) / "rules"))
         self.app.clipboard().setText("기존")
@@ -60,8 +61,8 @@ class ReviewTests(unittest.TestCase):
             dict(meta, kind="final", text="배포하지 마세요."),
         )
 
-    @patch("stt.tray.paste_text")
-    def test_edit_and_explicit_copy_only(self, paste):
+    @patch("stt.tray.commit_text")
+    def test_edit_and_explicit_copy_only(self, commit):
         self.utterance()
         self.tray.finish_draft()
         self.dispatch(dict(kind="stopped"))
@@ -76,7 +77,7 @@ class ReviewTests(unittest.TestCase):
         review.copy.click()
         self.assertIsNone(self.tray.review)
         self.assertEqual(self.app.clipboard().text(), "수정")
-        paste.assert_not_called()
+        commit.assert_not_called()
 
     def test_cancel_discards_queued_events(self):
         self.utterance()
@@ -248,38 +249,37 @@ class ReviewTests(unittest.TestCase):
         self.utterance()
         self.tray.toggle()
 
-    @patch("stt.tray.paste_text")
-    def test_paste_and_review_then_reuse_correction(self, paste):
+    @patch("stt.tray.commit_text")
+    def test_commit_and_review_then_reuse_correction(self, commit):
         from .formatting import SPELLING
 
         self.start_direct()
         self.tray.lines = ["오늘 도커 컴포즈로 실행"]
         self.dispatch(dict(kind="stopped"))
         review = self.tray.review
-        paste.assert_called_once_with(review.editor.toPlainText())
+        commit.assert_called_once_with("ctx", review.editor.toPlainText())
         self.assertTrue(review.testAttribute(Qt.WA_ShowWithoutActivating))
-        QTest.qWait(320)
         self.assertTrue(review.isVisible())
         review.editor.setPlainText("오늘 Docker Compose로 실행")
         self.tray.toggle()
         self.assertIs(self.tray.review, review)
         review.copy.click()
-        self.assertEqual(paste.call_count, 1)
+        self.assertEqual(commit.call_count, 1)
         self.assertEqual(self.app.clipboard().text(), "오늘 Docker Compose로 실행")
         self.assertEqual(SPELLING.read_text(), "도커 컴포즈 => Docker Compose")
         self.tray.idle()
         self.start_direct()
         self.tray.lines = ["오늘 도커 컴포즈로 실행"]
         self.dispatch(dict(kind="stopped"))
-        paste.assert_called_with("오늘 Docker Compose로 실행")
+        commit.assert_called_with("ctx", "오늘 Docker Compose로 실행")
         self.assertTrue(self.tray.review.can_replace())
         self.tray.toggle()
         self.assertIsNone(self.tray.review)
         self.assertTrue(self.tray.epoch)
         self.assertTrue(self.tray.direct)
 
-    @patch("stt.tray.paste_text")
-    def test_unsafe_direct_results_only_open_review(self, paste):
+    @patch("stt.tray.commit_text")
+    def test_unsafe_direct_results_only_open_review(self, commit):
         for reason in ("missing", "limit", "timeout", "empty"):
             self.tray.idle()
             self.tray.toggle()
@@ -294,16 +294,26 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(self.tray.review.isVisible())
             self.assertFalse(self.tray.review.can_replace())
             self.tray.review.reject()
-        paste.assert_not_called()
+        commit.assert_not_called()
 
-    @patch("stt.tray.paste_text", side_effect=OSError)
-    def test_failed_paste_keeps_review(self, paste):
+    @patch("stt.tray.commit_text", side_effect=OSError)
+    def test_failed_commit_keeps_review(self, commit):
         self.start_direct()
         self.dispatch(dict(kind="stopped"))
-        paste.assert_called_once()
+        commit.assert_called_once()
         self.assertTrue(self.tray.review.isVisible())
         self.assertFalse(self.tray.review.can_replace())
         self.assertIn("실패", self.tray.review.heading.text())
+
+    @patch("stt.tray.commit_text", side_effect=OSError)
+    def test_quick_failure_stops_and_preserves_text(self, commit):
+        self.tray.stop_dictation()
+        self.tray.quick_or_cancel()
+        self.utterance()
+        commit.assert_called_once_with("ctx", "배포하지 마세요 ")
+        self.assertFalse(self.tray.epoch)
+        self.assertEqual(self.tray.review.editor.toPlainText(), "배포하지 마세요")
+        self.assertEqual(self.app.clipboard().text(), "기존")
 
     def test_draft_learns_on_copy_by_default(self):
         from .review import Review

@@ -1,52 +1,32 @@
-import os
-import subprocess
 import unittest
 from unittest.mock import patch
 
-from stt.tray import paste_shortcut
+from stt.input_method import commit_text, focused_context
 
 
-@patch.dict(os.environ, DISPLAY=":2")
-@patch("stt.tray.subprocess.run")
-class PasteShortcutTests(unittest.TestCase):
-    default = [
-        "wtype",
-        "-M",
-        "ctrl",
-        "-M",
-        "shift",
-        "-k",
-        "v",
-        "-m",
-        "shift",
-        "-m",
-        "ctrl",
-    ]
+@patch("stt.input_method.request")
+class InputTests(unittest.TestCase):
+    def test_no_context_never_sends(self, request):
+        with self.assertRaises(OSError):
+            commit_text("", "도커")
+        request.assert_not_called()
 
-    def test_chatgpt_on_xwayland(self, run):
-        run.return_value = subprocess.CompletedProcess([], 0, b"Chatgpt\n")
-        self.assertEqual(paste_shortcut(), ["xdotool", "key", "ctrl+v"])
-        self.assertEqual(
-            run.call_args.args[0], ["xdotool", "getwindowfocus", "getwindowclassname"]
-        )
+    def test_commit_once(self, request):
+        request.return_value = True
+        commit_text("id", "한글 테스트")
+        request.assert_called_once_with("Commit", "id", "한글 테스트")
 
-    def test_other_windows_keep_the_original_shortcut(self, run):
-        for name in (b"Ghostty", b"Slack", b"Chatgpt-Other", b""):
-            with self.subTest(name=name):
-                run.return_value = subprocess.CompletedProcess([], 0, name)
-                self.assertEqual(paste_shortcut(), self.default)
+    def test_rejected_or_unknown_never_retries(self, request):
+        for failure in (False, None):
+            request.reset_mock()
+            request.return_value = failure
+            with self.assertRaises(OSError):
+                commit_text("old", "확인")
+            request.assert_called_once()
 
-    def test_unavailable_focus_query(self, run):
-        run.return_value = subprocess.CompletedProcess([], 1, b"Chatgpt")
-        self.assertEqual(paste_shortcut(), self.default)
-        for error in (FileNotFoundError(), subprocess.TimeoutExpired("xdotool", 0.3)):
-            run.side_effect = error
-            self.assertEqual(paste_shortcut(), self.default)
-
-    def test_wayland_without_x11(self, run):
-        del os.environ["DISPLAY"]
-        self.assertEqual(paste_shortcut(), self.default)
-        run.assert_not_called()
+    def test_unknown_focus(self, request):
+        request.return_value = None
+        self.assertEqual(focused_context(), "")
 
 
 class DictationTests(unittest.TestCase):

@@ -3,9 +3,7 @@
 from collections import deque
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import unicodedata
 
@@ -34,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 
+from .input_method import commit_text, focused_context
 from .review import Review
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,80 +106,6 @@ def single_line(text):
     return "".join(
         c for c in clean if c == "\u200d" or not unicodedata.category(c).startswith("C")
     )
-
-
-def paste_shortcut():
-    # In XWayland Chromium, wtype's remapped V can arrive as Escape.
-    if os.environ.get("DISPLAY"):
-        try:
-            focus = subprocess.run(
-                ["xdotool", "getwindowfocus", "getwindowclassname"],
-                capture_output=True,
-                timeout=0.3,
-            )
-            if focus.returncode == 0 and focus.stdout.strip().lower() == b"chatgpt":
-                return ["xdotool", "key", "ctrl+v"]
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return [
-        "wtype",
-        "-M",
-        "ctrl",
-        "-M",
-        "shift",
-        "-k",
-        "v",
-        "-m",
-        "shift",
-        "-m",
-        "ctrl",
-    ]
-
-
-def paste_text(text):
-    """Ghostty mangles some Hangul syllables typed through wtype; paste instead."""
-    # Refuse to overwrite rich or unavailable selections.
-    types = subprocess.run(["wl-paste", "--list-types"], capture_output=True, timeout=1)
-    old = None
-    if types.returncode == 0:
-        if any(
-            not (
-                t.lower().startswith(b"text/plain")
-                or t in (b"STRING", b"TEXT", b"UTF8_STRING", b"COMPOUND_TEXT")
-            )
-            for t in types.stdout.splitlines()
-        ):
-            raise OSError("클립보드에 서식 또는 파일이 있습니다")
-        result = subprocess.run(
-            ["wl-paste", "--no-newline"], capture_output=True, timeout=1, check=True
-        )
-        if len(result.stdout) >= 65536:
-            raise OSError("클립보드가 너무 큽니다")
-        old = result.stdout
-    elif (
-        b"No selection" not in types.stderr and b"Nothing is copied" not in types.stderr
-    ):
-        raise OSError("클립보드를 읽을 수 없습니다")
-    subprocess.run(["wl-copy"], input=text.encode(), check=True, timeout=2)
-
-    def restore():
-        try:
-            current = subprocess.run(
-                ["wl-paste", "--no-newline"], capture_output=True, timeout=1
-            )
-            if current.returncode == 0 and current.stdout == text.encode():
-                subprocess.run(
-                    ["wl-copy"] if old is not None else ["wl-copy", "--clear"],
-                    input=old,
-                    timeout=2,
-                )
-        except (OSError, subprocess.SubprocessError):
-            pass
-
-    try:
-        subprocess.run(paste_shortcut(), check=True, timeout=2)
-    finally:
-        QTimer.singleShot(500, restore)
 
 
 def microphone(color, muted=False):
@@ -408,6 +333,7 @@ class VoiceTray(QSystemTrayIcon):
             self.write(op="finish")
 
     def begin(self, *, draft, direct=False):
+        self.context = focused_context() if direct or not draft else ""
         self.direct = direct
         self.serial += 1
         self.epoch = self.serial
@@ -474,25 +400,21 @@ class VoiceTray(QSystemTrayIcon):
             and not self.menu.isVisible()
         ):
             try:
-                paste_text(self.review.editor.toPlainText())
-                self.review.mark_pasted()
-            except (OSError, subprocess.SubprocessError):
+                commit_text(self.context, self.review.editor.toPlainText())
+                self.review.mark_committed()
+            except OSError:
                 self.review.heading.setText(
-                    "입력에 실패했을 수 있습니다. 원래 입력창을 확인하세요."
+                    "Fcitx5 입력 확인 실패 · 원래 입력창을 확인한 뒤 필요하면 복사하세요."
                 )
         self.review.finished.connect(self.review_closed)
         self.switch.setEnabled(False)
         self.draft_action.setEnabled(False)
         self.status(
-            "입력 후 검토 중" if self.review.pasted is not None else "초안 검토 중",
+            "입력 후 검토 중" if self.review.committed is not None else "초안 검토 중",
             "#f9bd53",
             True,
         )
-        if self.review.pasted is not None:
-            # Give the target time to consume the injected shortcut before mapping.
-            QTimer.singleShot(250, self.review, self.review.show)
-        else:
-            self.review.show()
+        self.review.show()
 
     def review_closed(self):
         self.review = None
@@ -569,10 +491,14 @@ class VoiceTray(QSystemTrayIcon):
         if QApplication.activeWindow() is not None or self.menu.isVisible():
             return
         try:
-            paste_text(text + " ")
-        except (OSError, subprocess.SubprocessError):
-            self.toggle()
-            self.status("입력 실패 · 클릭해서 재시도", "#fa736b", True)
+            commit_text(self.context, text + " ")
+        except OSError:
+            self.write(op="stop")
+            self.lines = [text]
+            self.show_review()
+            self.review.heading.setText(
+                "Fcitx5 입력 확인 실패 · 빠른 입력을 중지했습니다."
+            )
 
     def failed(self, *_):
         if not self.closing and self.switch.text() != "인식 중단":

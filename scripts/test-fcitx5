@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/.."
+ulimit -c 0
+set -eu
+unset WAYLAND_DISPLAY AT_SPI_BUS_ADDRESS FCITX_ADDON_DIRS
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+export HOME="$root" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_RUNTIME_DIR="$root" XDG_CACHE_HOME="$root/cache" GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb GTK_IM_MODULE=fcitx GTK_MODULES='' NO_AT_BRIDGE=1 GIO_USE_VFS=local
+scripts/install-fcitx5
+timeout 20 dbus-run-session -- xvfb-run -a bash -ec '
+fcitx5 -D --disable=wayland,waylandim,notifications,notificationitem,clipboard,classicui >"$HOME/log" 2>&1 &
+pid=$!
+trap "kill $pid || true" EXIT
+sleep 1
+grep -iE "stt|fail|error" "$HOME/log" || true
+export PYTHONPATH="$PWD" XMODIFIERS=@im=fcitx
+export STT_TEST_BUS="$DBUS_SESSION_BUS_ADDRESS"
+electron43 --ozone-platform=x11 --disable-gpu fcitx5/test.cjs
+'

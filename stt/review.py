@@ -27,7 +27,7 @@ class Review(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 16)
         layout.setSpacing(12)
-        self.pasted = None
+        self.committed = None
         self.heading = QLabel("받아쓴 내용을 확인하고 수정하세요.")
         self.heading.setWordWrap(True)
         layout.addWidget(self.heading)
@@ -114,20 +114,20 @@ class Review(QDialog):
         self.editor.textChanged.connect(self.preview_correction)
         self.rules.textChanged.connect(self.preview_correction)
 
-    def mark_pasted(self):
-        self.pasted = self.editor.toPlainText()
+    def mark_committed(self):
+        self.committed = self.editor.toPlainText()
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle("stt · 입력 후 검토")
         self.heading.setText(
-            "원래 입력창에 붙여넣기를 요청했습니다. 수정했다면 복사한 뒤 원래 문장을 선택해 붙여넣으세요."
+            "Fcitx5로 입력을 요청했습니다. 수정했다면 복사한 뒤 원래 문장을 선택해 붙여넣으세요."
         )
         self.discard.setText("닫기")
         self.copy.setText("수정본 복사 후 닫기")
 
     def can_replace(self):
         return (
-            self.pasted is not None
-            and self.editor.toPlainText() == self.pasted
+            self.committed is not None
+            and self.editor.toPlainText() == self.committed
             and self.rules.toPlainText() == getattr(self, "saved", "")
             and not self.edit_rules.isChecked()
         )

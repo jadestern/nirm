@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/.."
+data="${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5"
+library="$data/stt/libsttdictation"
+config="$data/addon/stt.conf"
+if [[ -e "$config" ]] && ! grep -Fxq "Library=$library" "$config"; then
+    echo "Existing stt.conf belongs to another installation" >&2
+    exit 1
+fi
+install -d "$data/stt" "$data/addon"
+# Never overwrite an mmap'ed shared library in place.
+install -m755 target/libsttdictation.so "$library.so.new"
+mv -f "$library.so.new" "$library.so"
+while IFS= read -r line; do
+    if [[ "$line" == Library=* ]]; then line="Library=$library"; fi
+    printf '%s\n' "$line"
+done <fcitx5/stt.conf >"$config.new"
+mv -f "$config.new" "$config"
