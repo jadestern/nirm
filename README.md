@@ -30,12 +30,22 @@ busctl --user call dev.stt.Dictation /Voice dev.stt.Dictation Stop
 
 시스템 Python의 PySide6, 시스템 트레이, 세션 D-Bus, busctl, parec, pactl, flock, wl-clipboard, wtype이 필요하다. XWayland ChatGPT에는 xdotool을 사용한다.
 
-워커는 Python 3.12와 CUDA GPU, 로컬 Hugging Face 캐시의 CohereLabs/cohere-transcribe-2.0을 사용한다. 새 환경에서는 모델을 미리 준비하고 아래 명령으로 의존성을 설치한다.
+워커는 Python 3.12와 Cohere Transcribe 2 Nano 하나를 사용한다. CPU FP32, 추론 6스레드로 실행한다. GPU나 API 키가 필요 없다. 아래 명령은 저장소 루트에서 실행한다. 최초 설치와 모델 다운로드에만 인터넷이 필요하다.
 
 ```sh
 uv venv --python 3.12
-uv pip install --index https://download.pytorch.org/whl/cu130 --index-strategy unsafe-best-match -r requirements.txt
+uv pip install --index https://download.pytorch.org/whl/cpu -r requirements.txt
+.venv/bin/python - <<'PYTHON'
+from huggingface_hub import snapshot_download
+from stt.worker import MODEL_ID, MODEL_REVISION
+snapshot_download(MODEL_ID, revision=MODEL_REVISION, allow_patterns=[
+    "*.json", "*.jinja", "model.safetensors"
+])
+PYTHON
+.venv/bin/python stt/worker.py </dev/null
 ```
+
+기존 설치는 실행 중인 트레이와 플러그인을 먼저 종료한다. 가상환경이 있으면 첫 줄을 건너뛰고 의존성과 모델을 갱신한다. 마지막 명령이 `ready`를 출력하면 오프라인 전사가 준비된 상태다. 캐시가 빠졌을 때 다른 모델이나 원격 API로 전환하지 않는다.
 
 음성과 전사 결과를 앱에서 파일로 저장하지 않는다. 붙여넣기에 시스템 클립보드를 사용하므로 클립보드 관리자가 전사 내용을 기록할 수 있다. 64KiB 미만의 일반 텍스트만 복원을 시도한다. 이미지·서식 등 안전한 복원이 어려운 경우 입력을 중단한다.
 
@@ -65,8 +75,8 @@ with Client() as stt:
 
 ## 동시 실행
 
-단독 트레이와 플러그인을 어느 쪽부터 실행해도 같은 사용자 런타임의 로컬 GPU 모델 하나를 공유한다. 마이크 점유, 세션과 용어는 각 워커가 관리한다. 별도 서비스 설치는 필요 없다. 모든 워커를 종료하면 약 30초 뒤 GPU를 해제한다. 트레이에서 듣기만 중지하면 모델은 준비 상태를 유지한다.
+단독 트레이와 플러그인을 어느 쪽부터 실행해도 같은 사용자 런타임의 로컬 CPU 모델 하나를 공유한다. 마이크 점유, 세션과 용어는 각 워커가 관리한다. 별도 서비스 설치는 필요 없다. 모든 워커를 종료하면 약 30초 뒤 추론 프로세스가 종료되고 RAM을 반환한다. 트레이에서 듣기만 중지하면 모델은 준비 상태를 유지한다.
 
-모델 버전이나 GPU 지정이 다른 워커는 중복 적재 없이 기동에 실패한다. 이때는 기존 워커를 모두 종료하고 30초가 지난 뒤 다시 실행한다.
+모델 버전이나 추론 장치가 다른 워커는 중복 적재 없이 기동에 실패한다. 이때는 기존 워커를 모두 종료하고 30초가 지난 뒤 다시 실행한다.
 
 단독 초안의 완료 동작은 트레이 전용 워커에만 있다. 공개 플러그인은 기존처럼 `stop`으로 취소하고, 단발 PCM에는 `drain`을 사용한다.

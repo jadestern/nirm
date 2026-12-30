@@ -13,7 +13,7 @@ import threading
 import time
 
 from .generation import Incomplete
-from .worker import MODEL_ID
+from .worker import CPU_THREADS, MODEL_ID, MODEL_REVISION
 
 HEADER = struct.Struct(
     "!II"
@@ -29,15 +29,28 @@ class Overload(RuntimeError):
 def identity():
     from huggingface_hub import try_to_load_from_cache
 
-    config = try_to_load_from_cache(MODEL_ID, "config.json")
-    if not isinstance(config, str):
-        raise RuntimeError("Missing local STT model")
+    for filename in ("config.json", "model.safetensors"):
+        cached = try_to_load_from_cache(MODEL_ID, filename, revision=MODEL_REVISION)
+        if not isinstance(cached, str) or not Path(cached).is_file():
+            raise RuntimeError(f"Missing local {MODEL_ID} {filename}. See README.md")
     return dict(
         protocol=1,
         model=MODEL_ID,
-        revision=Path(config).parent.name,
-        dtype="bf16",
-        device=os.environ.get("CUDA_VISIBLE_DEVICES"),
+        revision=MODEL_REVISION,
+        dtype="fp32",
+        device="cpu",
+    )
+
+
+def engine_env():
+    # The first client starts inference for both entry points.
+    return dict(
+        os.environ,
+        HF_HUB_OFFLINE="1",
+        PYTHONPATH="",
+        CUDA_VISIBLE_DEVICES="",
+        OMP_NUM_THREADS=str(CPU_THREADS),
+        MKL_NUM_THREADS=str(CPU_THREADS),
     )
 
 
@@ -175,7 +188,7 @@ def connect():
                         stderr=subprocess.DEVNULL,
                         pass_fds=(fd,),
                         start_new_session=True,
-                        env=dict(os.environ, HF_HUB_OFFLINE="1", PYTHONPATH=""),
+                        env=engine_env(),
                     )
                     threading.Thread(target=child.wait, daemon=True).start()
         time.sleep(0.05)

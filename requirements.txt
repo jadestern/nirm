@@ -2,6 +2,6 @@ numpy==2.5.5
 onnxruntime==1.32.0
 silero-vad==6.3
 soundfile==0.14.0
-torch==2.14.1+cu130
-torchaudio==2.11.0+cu130
+torch==2.14.1+cpu
+torchaudio==2.11.0+cpu
 transformers==5.27.1

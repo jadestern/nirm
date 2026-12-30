@@ -9,7 +9,47 @@ from unittest.mock import patch
 import numpy as np
 
 from .inference import Engine, Scheduler
-from .inference_client import Connection, HEADER, MAX_SAMPLES, packet, runtime
+from .inference_client import (
+    Connection,
+    HEADER,
+    MAX_SAMPLES,
+    packet,
+    runtime,
+    identity,
+    engine_env,
+)
+
+
+class CpuProfileTests(unittest.TestCase):
+    @patch.dict(
+        os.environ, CUDA_VISIBLE_DEVICES="1", OMP_NUM_THREADS="32", MKL_NUM_THREADS="8"
+    )
+    def test_same_cpu_profile_for_both_clients(self):
+        from .worker import MODEL_REVISION
+
+        with patch(
+            "huggingface_hub.try_to_load_from_cache", return_value=__file__
+        ) as cache:
+            profile = identity()
+            self.assertEqual(profile["model"], "CohereLabs/cohere-transcribe-2.0-nano")
+            self.assertEqual(profile["revision"], MODEL_REVISION)
+            self.assertEqual((profile["device"], profile["dtype"]), ("cpu", "fp32"))
+            cache.assert_any_call(
+                profile["model"], "model.safetensors", revision=MODEL_REVISION
+            )
+            with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""):
+                self.assertEqual(identity(), profile)
+        env = engine_env()
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "")
+        self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+        self.assertEqual((env["OMP_NUM_THREADS"], env["MKL_NUM_THREADS"]), ("6", "6"))
+
+    def test_missing_nano_weights_fail_offline(self):
+        with patch(
+            "huggingface_hub.try_to_load_from_cache", side_effect=[__file__, None]
+        ):
+            with self.assertRaisesRegex(RuntimeError, "model.safetensors"):
+                identity()
 
 
 class InferenceTests(unittest.IsolatedAsyncioTestCase):

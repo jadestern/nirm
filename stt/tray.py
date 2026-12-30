@@ -1,4 +1,4 @@
-"""Tray-only dictation. System Qt frontend, isolated CUDA worker."""
+"""Tray-only dictation. System Qt frontend, isolated CPU worker."""
 
 from collections import deque
 from hashlib import sha256
@@ -292,7 +292,7 @@ class VoiceTray(QSystemTrayIcon):
         self.worker = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("TRANSFORMERS_VERBOSITY", "error")
-        env.insert("OMP_NUM_THREADS", "4")
+        env.insert("CUDA_VISIBLE_DEVICES", "")
         env.remove("PYTHONPATH")
         env.insert("HF_HUB_OFFLINE", "1")
         env.insert("HF_HUB_DISABLE_PROGRESS_BARS", "1")

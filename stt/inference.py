@@ -163,6 +163,6 @@ if __name__ == "__main__":
     os.set_inheritable(fd, False)
     os.umask(0o077)
     profile = identity()
-    infer = load({}, revision=profile["revision"])
+    infer = load({})
     infer(np.zeros(16000, np.float32))
     asyncio.run(Engine(infer, profile).serve(runtime() / "asr.sock"))

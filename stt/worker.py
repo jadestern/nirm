@@ -21,21 +21,25 @@ def prefixes(tokenizer, terms, weight):
     return result
 
 
-MODEL_ID = "CohereLabs/cohere-transcribe-2.0"
+MODEL_ID = "CohereLabs/cohere-transcribe-2.0-nano"
+MODEL_REVISION = "d99838e261282b5198596c33d7a106ca66230ff0"
+CPU_THREADS = 6
 
 
-def load(weights, *, revision=None):
+def load(weights):
     import torch
     from .generation import MAX_NEW_TOKENS, checked_transcript, classify
 
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
-    processor = AutoProcessor.from_pretrained(MODEL_ID, revision=revision)
+    torch.set_num_threads(CPU_THREADS)
+    local = dict(revision=MODEL_REVISION, local_files_only=True)
+    processor = AutoProcessor.from_pretrained(MODEL_ID, **local)
     model = (
         AutoModelForSpeechSeq2Seq.from_pretrained(
-            MODEL_ID, revision=revision, dtype=torch.bfloat16
+            MODEL_ID, dtype=torch.float32, **local
         )
-        .to("cuda")
+        .to("cpu")
         .eval()
     )
 
