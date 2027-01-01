@@ -13,9 +13,16 @@ from pathlib import Path
 def synthesize(job):
     item = json.loads(job.read_text())["items"][0]
     dest = Path(item["wav"])
-    if item["voice"] in {"S07", "S02"}:
-        plugin = Path("../paper-read/plugins/tts/fish.py")
-        os.execv(plugin, [str(plugin), "dialogue", str(job)])
+    if item["voice"] not in {
+        "Yerin",
+        "Jinwoo",
+        "Mijin",
+        "Hyesun",
+        "Hyunwoo",
+        "Kyungmin",
+        "default",
+    }:
+        raise ValueError("unsupported Phonon voice")
     conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=3)
     try:
         body = {"voice": "phonon:" + item["voice"], "texts": [item["text"]]}

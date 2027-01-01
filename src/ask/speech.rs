@@ -81,23 +81,13 @@ fn run(cmd: &mut Command, epoch: u64) -> bool {
     }
 }
 fn play(s: &str, epoch: u64) -> Option<()> {
-    let mut cmd = if let Some(plugin) = std::env::var_os("NIRM_TTS_PLUGIN") {
-        let mut cmd = Command::new(plugin);
-        cmd.arg("reading");
-        cmd
-    } else {
-        let mut cmd = Command::new("/usr/bin/python");
-        cmd.args(["-I", "-c", include_str!("synthesize.py")]);
-        cmd
-    };
+    let mut cmd = Command::new("/usr/bin/python");
+    cmd.args(["-I", "-c", include_str!("synthesize.py")]);
     let dir = tempfile::tempdir().ok()?;
     let wav = dir.path().join("speech.wav");
     let path = dir.path().join("job.json");
     let voice = std::env::var("NIRM_VOICE").unwrap_or_else(|_| "Yerin".into());
-    let mut job = json!({"items":[{"voice":voice,"text":s,"wav":wav}]});
-    if matches!(voice.as_str(), "S07" | "S02") {
-        job["items"][0]["style"] = json!("warm, friendly, conversational");
-    }
+    let job = json!({"items":[{"voice":voice,"text":s,"wav":wav}]});
     std::fs::write(&path, job.to_string()).ok()?;
     if !run(cmd.arg(path), epoch) {
         return None;
