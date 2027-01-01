@@ -6,6 +6,7 @@ mod dashboard;
 mod desktop;
 mod dictation;
 mod engine;
+mod formatting;
 mod hotkey;
 mod learning;
 mod onnx;

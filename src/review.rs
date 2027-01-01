@@ -33,6 +33,8 @@ impl Sheet {
         lines: Vec<Line>,
         warning: bool,
         term: bool,
+        formatting: crate::formatting::Options,
+        recovery: Option<String>,
     ) -> Result<Self> {
         let size = size(
             px(if term { 480. } else { 760. }),
@@ -47,7 +49,21 @@ impl Sheet {
             } else {
                 "받아쓰기 검토 중"
             },
-            move |guard, w, cx| Review::new(original, lines, warning, term, guard, w, cx),
+            move |guard, w, cx| {
+                Review::new(
+                    Initial {
+                        original,
+                        lines,
+                        warning,
+                        term,
+                        formatting,
+                        recovery,
+                    },
+                    guard,
+                    w,
+                    cx,
+                )
+            },
         )
         .await
     }
@@ -100,6 +116,48 @@ impl Sheet {
         })
     }
 }
+struct Initial {
+    original: String,
+    lines: Vec<Line>,
+    warning: bool,
+    term: bool,
+    formatting: crate::formatting::Options,
+    recovery: Option<String>,
+}
+impl Initial {
+    fn baseline(&self, rules: &[Pair]) -> String {
+        let formatting = self.formatting;
+        let original = &self.original;
+        let recent = !self.lines.is_empty();
+        if let Some(result) = &self.recovery {
+            result.clone()
+        } else if formatting.raw {
+            original.clone()
+        } else {
+            original
+                .lines()
+                .map(|line| {
+                    if recent {
+                        let plain = text::spell(&text::polish(line), rules);
+                        if formatting.periods {
+                            plain
+                        } else {
+                            text::for_input(&plain)
+                        }
+                    } else {
+                        let plain = text::spell(line, rules);
+                        if !self.warning && !self.term {
+                            formatting.format(&plain).unwrap_or(plain)
+                        } else {
+                            plain
+                        }
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    }
+}
 struct Review {
     edit: Entity<TextareaState>,
     dictionary: Entity<TextareaState>,
@@ -129,6 +187,7 @@ enum Action {
     Apply,
     Polish,
     List,
+    Style(crate::formatting::Style),
     Register,
     Save,
     Choice(usize),
@@ -136,29 +195,20 @@ enum Action {
     Skip,
 }
 impl Review {
-    fn new(
-        original: String,
-        lines: Vec<Line>,
-        warning: bool,
-        term: bool,
-        guard: Rc<Guard>,
-        win: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let recent = !lines.is_empty();
+    fn new(initial: Initial, guard: Rc<Guard>, win: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = text::read(SPELL).unwrap_or_default();
         let rules = text::rules(&saved).unwrap_or_default();
-        let baseline = original
-            .lines()
-            .map(|line| {
-                if recent {
-                    text::for_input(&text::spell(&text::polish(line), &rules))
-                } else {
-                    text::spell(line, &rules)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let baseline = initial.baseline(&rules);
+        let Initial {
+            original,
+            lines,
+            warning,
+            term,
+            recovery,
+            ..
+        } = initial;
+        let recent = !lines.is_empty();
+        let recovering = recovery.is_some();
         let edit = cx.new(|cx| {
             TextareaState::new(win, cx)
                 .rows(if term { 1 } else { 10 })
@@ -188,7 +238,9 @@ impl Review {
         } else {
             "초안 검토".into()
         };
-        let notice = if warning {
+        let notice = if recovering {
+            "여러 줄 입력을 확인하지 못했습니다. 대상 앱을 확인한 뒤 필요한 내용을 복사하세요."
+        } else if warning {
             "입력이 중단된 구간이 있습니다. 원래 입력창과 비교하세요."
         } else {
             ""
@@ -379,6 +431,10 @@ impl Review {
                 self.detect(cx);
                 self.notice = "저장했습니다. 다음 받아쓰기에도 적용됩니다.".into();
             }
+            Action::Style(style) => {
+                ensure!(!text::warning(&value), "누락된 구간을 먼저 확인하세요.");
+                self.set(crate::formatting::restyle(&value, style), w, cx);
+            }
             Action::Apply | Action::List | Action::Polish => {
                 let rules = text::rules(&self.saved)?;
                 let updated = value
@@ -415,7 +471,7 @@ impl Review {
                 Action::Dict if self.dict => Some(Key::Dict),
                 Action::Apply => Some(Key::Reapply),
                 Action::Polish => Some(Key::Clean),
-                Action::List => Some(Key::List),
+                Action::List | Action::Style(_) => Some(Key::List),
                 Action::Register => Some(Key::Register),
                 Action::Save if self.term => Some(Key::TermSave),
                 Action::Save => Some(Key::SaveDict),
@@ -503,12 +559,16 @@ impl Render for Review {
                 }
             }));
         if self.tools {
+            use crate::formatting::Style;
             pane = pane.child(
                 div()
                     .flex()
                     .gap_2()
                     .child(self.button("반복·추임새 정리", Action::Polish, false, cx))
                     .child(self.button("목록 정리", Action::List, false, cx))
+                    .child(self.button("번호", Action::Style(Style::Number), false, cx))
+                    .child(self.button("불렛", Action::Style(Style::Bullet), false, cx))
+                    .child(self.button("체크", Action::Style(Style::Check), false, cx))
                     .child(self.button("사전 적용", Action::Apply, false, cx)),
             );
         }
@@ -664,5 +724,37 @@ impl Render for Review {
                 .child(self.button("전체 복사 후 닫기", Action::Copy, true, cx));
         }
         pane.child(div().flex_1()).child(footer)
+    }
+}
+
+#[cfg(test)]
+mod formatting_tests {
+    use super::{Initial, Line, text};
+    #[test]
+    fn draft_history_warning_and_recovery_are_distinct() {
+        let rules = text::rules("PTS => TTS").unwrap();
+        let mut initial = Initial {
+            original: "첫째 PTS 둘째 나.".into(),
+            lines: vec![],
+            warning: false,
+            term: false,
+            formatting: Default::default(),
+            recovery: None,
+        };
+        assert_eq!(initial.baseline(&rules), "1. TTS\n2. 나.");
+        initial.formatting.raw = true;
+        assert_eq!(initial.baseline(&rules), initial.original);
+        initial.formatting.raw = false;
+        initial.warning = true;
+        assert_eq!(initial.baseline(&rules), "첫째 TTS 둘째 나.");
+        initial.recovery = Some("- PTS\n- 나".into());
+        assert_eq!(initial.baseline(&rules), "- PTS\n- 나");
+        assert_eq!(initial.original, "첫째 PTS 둘째 나.");
+        initial.recovery = None;
+        initial.warning = false;
+        initial.lines.push(Line::default());
+        assert_eq!(initial.baseline(&rules), "첫째 TTS 둘째 나");
+        initial.formatting.periods = true;
+        assert_eq!(initial.baseline(&rules), "첫째 TTS 둘째 나.");
     }
 }

@@ -79,6 +79,8 @@ pub struct Transcript {
     settled: HashMap<u64, u64>,
     pub lines: Vec<String>,
     pub last: String,
+    pub formatting: crate::formatting::Options,
+    pub recovery: Option<String>,
     pub multiline_failed: bool,
     pub blocked: bool,
 }
@@ -95,6 +97,8 @@ impl Transcript {
             settled: HashMap::new(),
             lines: vec![],
             last: String::new(),
+            formatting: Default::default(),
+            recovery: None,
             multiline_failed: false,
             blocked: false,
         }
@@ -128,7 +132,11 @@ impl Transcript {
             raw.push_str(" [24초 경계 확인]")
         }
         if let Some((_, a)) = self.held.take() {
-            raw = text::join(&a, &raw);
+            raw = if self.formatting.raw || self.formatting.periods {
+                format!("{a} {raw}")
+            } else {
+                text::join(&a, &raw)
+            };
         }
         if unsafe_text {
             self.blocked = true;
@@ -182,6 +190,9 @@ impl Transcript {
     }
 
     fn render_input(&self, raw: &str, polished: &str, expanded: Option<&str>) -> String {
+        if self.formatting.raw {
+            return raw.into();
+        }
         if let Some(body) = expanded {
             usage::hit(Key::Matched);
             return body.into();
@@ -193,7 +204,11 @@ impl Transcript {
         if corrected != polished {
             usage::hit(Key::Spell)
         }
-        text::for_input(&corrected)
+        if self.formatting.periods {
+            corrected
+        } else {
+            text::for_input(&corrected)
+        }
     }
     fn send(&self, output: &str, expanded: bool, commit: impl FnOnce(&str, &str) -> bool) -> bool {
         let accepted = commit(&self.context, output);
@@ -209,13 +224,32 @@ impl Transcript {
             return None;
         }
         let raw = self.lines.join(" ");
-        let expanded = self.snippets.expand(&raw);
-        let result = self.render_input(&raw, &text::polish(&raw), expanded);
+        let expanded = if self.formatting.raw {
+            None
+        } else {
+            self.snippets.expand(&raw)
+        };
+        let result = if self.formatting.raw {
+            raw.clone()
+        } else {
+            let plain = self.render_input(&raw, &text::polish(&raw), expanded);
+            if expanded.is_none()
+                && let Some(formatted) = self.formatting.format(&plain)
+            {
+                usage::hit(Key::Format);
+                formatted
+            } else {
+                plain
+            }
+        };
         if result.is_empty() {
             return None;
         }
         if !self.send(&result, expanded.is_some(), commit) {
             self.multiline_failed = result.contains('\n');
+            if self.multiline_failed && expanded.is_none() {
+                self.recovery = Some(result);
+            }
             self.blocked = true;
             return None;
         }
@@ -235,17 +269,22 @@ impl Transcript {
             return None;
         }
         let live = self.mode == Mode::Live;
-        let polished = if live {
+        let polished = if live && !self.formatting.raw {
             text::polish(&raw)
         } else {
             raw.clone()
         };
-        let expanded = if live {
+        let expanded = if live && !self.formatting.raw {
             self.snippets.expand(&raw)
         } else {
             None
         };
-        if live && expanded.is_none() && !self.blocked && !self.last.is_empty() {
+        if live
+            && !self.formatting.raw
+            && expanded.is_none()
+            && !self.blocked
+            && !self.last.is_empty()
+        {
             let together = format!("{} {}", self.last, polished);
             if text::restate(&together) != together {
                 if let Some(prev) = self.lines.last_mut() {
@@ -467,5 +506,87 @@ mod tests {
         let s = t.segment(1, "limit", "미완성".into()).unwrap();
         t.deliver(s, |_, _| panic!("unsafe"));
         assert!(t.blocked);
+    }
+}
+
+#[cfg(test)]
+mod formatting_tests {
+    use super::*;
+    fn press(parts: &[&str]) -> Transcript {
+        let mut t = Transcript::new(
+            Mode::Push,
+            "focus".into(),
+            false,
+            text::rules("PTS => TTS").unwrap(),
+        );
+        for s in parts {
+            t.deliver(s.to_string(), |_, _| panic!("early commit"));
+        }
+        t
+    }
+    #[test]
+    fn one_commit_after_polish_and_spelling() {
+        let mut t = press(&["어 첫째 PTS 확인.", "둘째 버전 2.5."]);
+        assert_eq!(t.preview_text(""), "어 첫째 PTS 확인. 둘째 버전 2.5.");
+        let expected = "1. TTS 확인\n2. 버전 2.5";
+        let result = t.commit_press(|ctx, s| {
+            assert_eq!(ctx, "focus");
+            assert_eq!(s, expected);
+            true
+        });
+        assert_eq!(result.as_deref(), Some(expected));
+        assert!(t.recovery.is_none());
+    }
+    #[test]
+    fn rejection_preserves_original_and_exact_output_without_retry() {
+        let mut t = press(&["불렛 목록 시작 PTS", "다음 항목 배포 목록 끝"]);
+        let raw = t.lines.clone();
+        assert!(t.commit_press(|_, _| false).is_none());
+        assert!(t.multiline_failed && t.blocked);
+        assert_eq!(t.lines, raw);
+        assert_eq!(t.recovery.as_deref(), Some("- TTS\n- 배포"));
+        assert!(t.commit_press(|_, _| panic!("retry")).is_none());
+        let mut plain = press(&["일반 문장"]);
+        plain.commit_press(|_, _| false);
+        assert!(plain.recovery.is_none());
+    }
+    #[test]
+    fn raw_periods_and_snippets() {
+        let s = "어 첫째 PTS. 둘째 테스트.";
+        let mut t = press(&[s]);
+        t.formatting.periods = true;
+        assert_eq!(t.commit_press(|_, _| true).unwrap(), "1. TTS.\n2. 테스트.");
+        t.snippets.entries.push(crate::snippets::Snippet {
+            trigger: s.into(),
+            body: "첫째 가 둘째 나.\n고정".into(),
+        });
+        t.formatting.raw = true;
+        assert_eq!(t.commit_press(|_, _| true).unwrap(), s);
+        t.formatting.raw = false;
+        t.commit_press(|_, result| {
+            assert_eq!(result, "첫째 가 둘째 나.\n고정");
+            false
+        });
+        assert!(t.recovery.is_none());
+    }
+    #[test]
+    fn live_quick_draft_and_blocked_never_auto_commit_lists() {
+        for mode in [Mode::Live, Mode::Quick, Mode::Draft] {
+            let mut t = Transcript::new(mode, String::new(), false, vec![]);
+            let s = "첫째 A 둘째 B";
+            let result = t.deliver(s.into(), |_, v| {
+                assert!(mode != Mode::Draft);
+                assert_eq!(v.trim(), s);
+                true
+            });
+            if mode == Mode::Draft {
+                assert!(result.is_none());
+            } else {
+                assert_eq!(result.unwrap(), s);
+            }
+        }
+        let mut t = press(&["첫째 A 둘째 B"]);
+        t.blocked = true;
+        assert!(t.commit_press(|_, _| panic!("unsafe commit")).is_none());
     }
 }

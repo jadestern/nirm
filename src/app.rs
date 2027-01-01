@@ -20,6 +20,9 @@ pub enum Event {
     Quick,
     Fast,
     Boost,
+    Raw,
+    Periods,
+    Breaks,
     Term,
     Shortcuts,
     Stats,
@@ -163,7 +166,8 @@ impl Voice {
         self.menu.mode = Some(mode);
         self.warned = false;
         let mut t = Transcript::new(mode, context, self.menu.fast, rules);
-        if matches!(mode, Mode::Push | Mode::Live) {
+        t.formatting = self.menu.formatting;
+        if !t.formatting.raw && matches!(mode, Mode::Push | Mode::Live) {
             t.snippets = crate::snippets::Book::load(crate::snippets::FILE).unwrap_or_else(|_| {
                 notify("음성 단축 문구를 읽지 못해 일반 받아쓰기로 진행합니다.");
                 Default::default()
@@ -299,7 +303,17 @@ impl Voice {
         } else {
             vec![]
         };
-        match Sheet::open(cx, original, lines, warning, term).await {
+        match Sheet::open(
+            cx,
+            original,
+            lines,
+            warning,
+            term,
+            self.menu.formatting,
+            None,
+        )
+        .await
+        {
             Ok(sheet) => {
                 self.sheet = Some(sheet);
                 if term {
@@ -360,7 +374,27 @@ impl Voice {
             }
             notify("인식이 중단됐습니다. 입력한 내용을 확인하세요.");
         } else if t.blocked {
-            if t.multiline_failed {
+            if let Some(formatted) = t.recovery.take() {
+                let original = t.lines.join(" ");
+                self.history.add(t.lines, true);
+                match Sheet::open(
+                    cx,
+                    original,
+                    vec![],
+                    true,
+                    false,
+                    t.formatting,
+                    Some(formatted),
+                )
+                .await
+                {
+                    Ok(sheet) => self.sheet = Some(sheet),
+                    Err(_) => {
+                        notify("검토창을 열지 못했습니다. 최근 받아쓰기에서 원문을 확인하세요.")
+                    }
+                }
+                return;
+            } else if t.multiline_failed {
                 notify(
                     "여러 줄 입력을 확인하지 못했습니다. 트레이의 음성 단축 문구에서 복사할 수 있습니다.",
                 );
@@ -561,6 +595,9 @@ impl Voice {
                 self.clear_recent();
                 usage::hit(Key::Clear)
             }
+            Event::Raw if free => self.menu.formatting.raw ^= true,
+            Event::Periods if free => self.menu.formatting.periods ^= true,
+            Event::Breaks if free => self.menu.formatting.breaks ^= true,
             Event::Fast if free => {
                 self.menu.fast = !self.menu.fast;
                 usage::hit(Key::FastToggle)

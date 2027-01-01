@@ -35,7 +35,7 @@ metrics! {
     Error=>"인식 중단", Cancel=>"녹음 취소", Empty=>"결과 없는 종료",
     Review=>"최근 받아쓰기 열기", Clear=>"최근 기록 지우기", Edit=>"본문을 수정한 검토창",
     Copy=>"전체 복사", Reset=>"원문 복원", Tools=>"문장 정리 열기", Clean=>"반복·추임새 정리",
-    List=>"목록 정리", Reapply=>"사전 재적용", Dict=>"표기 사전 열기", SaveDict=>"표기 사전 저장",
+    List=>"목록 정리", Format=>"자동 서식 적용", Reapply=>"사전 재적용", Dict=>"표기 사전 열기", SaveDict=>"표기 사전 저장",
     Candidates=>"교체 후보가 나온 검토창", Choose=>"교체 후보 선택 변경", Register=>"표기 등록",
     LearnToggle=>"복사 시 등록 설정 변경", Learn=>"복사 시 등록",
     Suggested=>"교정 추천이 나온 검토창", Scoped=>"문맥 한정 등록", Always=>"전체 적용", Skip=>"추천 제외",
