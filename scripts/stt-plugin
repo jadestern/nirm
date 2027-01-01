@@ -3,8 +3,8 @@ set -eu
 cd "$(dirname "$(realpath "$0")")/.."
 export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_PROGRESS_BARS=1
 unset PYTHONPATH
-if [[ -x target/release/stt && ${STT_LEGACY:-0} != 1 ]]; then
-    exec target/release/stt --plugin
+if [[ -x target/release/nirm && ${STT_LEGACY:-0} != 1 ]]; then
+    exec target/release/nirm --plugin
 fi
 export CUDA_VISIBLE_DEVICES=""
 exec .venv/bin/python -m stt.plugin

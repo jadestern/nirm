@@ -99,7 +99,7 @@ pub fn commit(bus: &Connection, context: &str, text: &str) -> bool {
 pub fn notify(msg: &'static str) {
     thread::spawn(move || {
         let _ = std::process::Command::new("notify-send")
-            .args(["-a", "stt", "-t", "3500", "stt", msg])
+            .args(["-a", "nirm", "-t", "3500", "nirm", msg])
             .status();
     });
 }
@@ -121,7 +121,7 @@ pub struct Icon {
 }
 impl Tray for Icon {
     fn id(&self) -> String {
-        "stt".into()
+        "nirm".into()
     }
     fn title(&self) -> String {
         self.menu.state.clone()

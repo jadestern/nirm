@@ -40,7 +40,7 @@ from .review import Review
 from .caption import Caption
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_NAME = "stt"
+APP_NAME = "nirm"
 BUS_NAME = "dev.stt.Dictation"
 PHRASES = ROOT / "config/phrases.local.json"
 

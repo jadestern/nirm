@@ -122,7 +122,7 @@ impl Voice {
                 Some(Mode::Draft) => "초안 녹음 중 · 클릭해서 완료",
             }
         };
-        self.menu.state = format!("stt · {state}");
+        self.menu.state = format!("nirm · {state}");
         *self.status.lock().unwrap() = self.menu.state.clone();
         self.tray.update(|icon| icon.menu = self.menu.clone());
     }
@@ -446,7 +446,7 @@ impl Voice {
         match event {
             Event::Lost => {
                 self.end(cx, true).await;
-                notify("음성 인식기가 종료됐습니다. STT를 다시 시작하세요.");
+                notify("음성 인식기가 종료됐습니다. nirm을 다시 시작하세요.");
                 return Ok(false);
             }
             Event::Exit | Event::Stop => {
@@ -474,7 +474,7 @@ impl Voice {
                 } else if self.transcript.is_some() {
                     self.finish(cx)?
                 } else if self.sheet.as_ref().is_some_and(|s| s.guard.dirty.get()) {
-                    notify("열려 있는 STT 편집창을 먼저 닫아 주세요.")
+                    notify("열려 있는 nirm 편집창을 먼저 닫아 주세요.")
                 } else {
                     if let Some(s) = self.sheet.take() {
                         s.close(cx)

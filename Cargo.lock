@@ -3719,6 +3719,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nirm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "base64 0.22.1",
+ "gpui",
+ "gpui-component",
+ "gpui_platform",
+ "jiff 0.2.46",
+ "ksni",
+ "libc",
+ "libloading 0.9.1",
+ "ort",
+ "rand_mt",
+ "realfft",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokenizers",
+ "unicode-segmentation",
+ "zbus 5.19.2",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5716,35 +5745,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "stt"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "async-io",
- "base64 0.22.1",
- "gpui",
- "gpui-component",
- "gpui_platform",
- "jiff 0.2.46",
- "ksni",
- "libc",
- "libloading 0.9.1",
- "ort",
- "rand_mt",
- "realfft",
- "regex",
- "rustix",
- "serde",
- "serde_json",
- "similar",
- "tempfile",
- "tokenizers",
- "unicode-segmentation",
- "zbus 5.19.2",
 ]
 
 [[package]]

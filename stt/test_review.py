@@ -246,7 +246,7 @@ class ReviewTests(unittest.TestCase):
     def test_worker_error_without_text_still_notifies(self):
         with patch.object(self.tray, "showMessage") as notify:
             self.dispatch(dict(kind="error"))
-            notify.assert_called_once_with("stt", "인식을 중단했습니다.")
+            notify.assert_called_once_with("nirm", "인식을 중단했습니다.")
 
     def test_default_toggle_finishes_and_does_not_discard(self):
         from .tray import Controls

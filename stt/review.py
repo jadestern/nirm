@@ -29,7 +29,7 @@ class Review(QDialog):
         super().__init__()
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setWindowTitle("stt · 초안 검토")
+        self.setWindowTitle("nirm · 초안 검토")
         self.resize(680, 480)
         self.recent_count = recent_count
         self.original = self.baseline = original
@@ -194,7 +194,7 @@ class Review(QDialog):
     def mark_history(self, count, warning):
         if not warning:
             self.committed = self.editor.toPlainText()
-        self.setWindowTitle("stt · 최근 받아쓰기")
+        self.setWindowTitle("nirm · 최근 받아쓰기")
         self.title.setText(f"최근 받아쓰기  {count}문장")
         self.heading.setText(
             warning

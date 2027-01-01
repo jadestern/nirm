@@ -51,7 +51,7 @@ class Caption(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.NoFocus)
-        self.setWindowTitle("stt · 실시간 자막")
+        self.setWindowTitle("nirm · 실시간 자막")
 
         self.reduced = getenv(
             "STT_REDUCED_MOTION"

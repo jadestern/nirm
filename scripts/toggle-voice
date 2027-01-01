@@ -13,8 +13,8 @@ if [[ ${1:-} != --tray ]]; then
     fi
     mode=--listen
 fi
-if [[ -x target/release/stt && ${STT_LEGACY:-0} != 1 ]]; then
-    exec target/release/stt "$mode"
+if [[ -x target/release/nirm && ${STT_LEGACY:-0} != 1 ]]; then
+    exec target/release/nirm "$mode"
 fi
 if [[ $mode == --listen ]]; then
     exec /usr/bin/python -m stt --listen

@@ -9,7 +9,7 @@ use std::{
 fn exchange(mode: &str, commands: &[Value]) -> Vec<Value> {
     let mut child = Command::new("timeout")
         .env("STT_NO_USAGE", "1")
-        .args(["75", env!("CARGO_BIN_EXE_stt"), mode])
+        .args(["75", env!("CARGO_BIN_EXE_nirm"), mode])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
