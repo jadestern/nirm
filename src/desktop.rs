@@ -133,13 +133,18 @@ impl Tray for Icon {
             ..Default::default()
         }
     }
-    fn icon_name(&self) -> String {
-        if self.menu.mode.is_some() {
-            "audio-input-microphone-symbolic"
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        let rgb = if !self.menu.ready || self.menu.finishing {
+            [0xf7, 0xc5, 0x50]
         } else {
-            "microphone-sensitivity-muted-symbolic"
-        }
-        .into()
+            match self.menu.mode {
+                None => [0x9c, 0xad, 0xc7],
+                Some(Mode::Ask) => [0x61, 0xb8, 0xff],
+                Some(Mode::Push) => [0x35, 0xe8, 0xa6],
+                Some(Mode::Live | Mode::Quick | Mode::Draft) => [0xcd, 0xa1, 0xff],
+            }
+        };
+        vec![wave(rgb)]
     }
     fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         let _ = self.tx.try_send(Event::Toggle);
@@ -232,5 +237,42 @@ impl Tray for Icon {
             ),
             item("종료", true, Event::Exit),
         ]
+    }
+}
+
+// Original nirm waveform in 64px coordinates. Cache the round-capped stroke coverage.
+fn wave(rgb: [u8; 3]) -> ksni::Icon {
+    static MASK: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        let mut mask = vec![0; 64 * 64];
+        for (i, h) in [6., 14., 24., 11., 5.].into_iter().enumerate() {
+            let center = 8 + 12 * i;
+            for y in 0..64 {
+                for x in center - 4..center + 4 {
+                    let dx = x as f32 + 0.5 - center as f32;
+                    let dy = ((y as f32 + 0.5 - 32.).abs() - h).max(0.);
+                    mask[y * 64 + x] = ((4. - dx.hypot(dy)).clamp(0., 1.) * 255.).round() as u8;
+                }
+            }
+        }
+        mask
+    });
+    let [r, g, b] = rgb;
+    ksni::Icon {
+        width: 64,
+        height: 64,
+        data: MASK.iter().flat_map(|&a| [a, r, g, b]).collect(),
+    }
+}
+
+#[test]
+fn waveform_has_five_separate_round_strokes() {
+    let icon = wave([1, 2, 3]);
+    assert_eq!(icon.data.len(), 64 * 64 * 4);
+    for (x, h) in [(8, 6), (20, 14), (32, 24), (44, 11), (56, 5)] {
+        let at = |y: usize| (y * 64 + x) * 4;
+        assert_eq!(&icon.data[at(32)..at(32) + 4], &[255, 1, 2, 3]);
+        assert_eq!(icon.data[at(32 - h - 5)], 0);
+        assert_eq!(icon.data[at(32 + h + 4)], 0);
+        assert_eq!(icon.data[at(32) + 5 * 4], 0);
     }
 }

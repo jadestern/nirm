@@ -112,27 +112,14 @@ def single_line(text):
     )
 
 
-def microphone(color, muted=False):
+def wave(color):
     pix = QPixmap(64, 64)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
-    ink = QColor(color)
-    p.setPen(Qt.NoPen)
-    p.setBrush(ink)
-    p.drawRoundedRect(22, 4, 20, 34, 10, 10)
-    p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(ink, 5, Qt.SolidLine, Qt.RoundCap))
-    p.drawArc(13, 9, 38, 38, 180 * 16, 180 * 16)
-    p.drawLine(32, 47, 32, 57)
-    p.drawLine(22, 58, 42, 58)
-    if muted:
-        p.setCompositionMode(QPainter.CompositionMode_Clear)
-        p.setPen(QPen(ink, 12))
-        p.drawLine(8, 6, 56, 54)
-        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        p.setPen(QPen(ink, 5, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(8, 6, 56, 54)
+    p.setPen(QPen(QColor(color), 7, Qt.SolidLine, Qt.RoundCap))
+    for i, h in enumerate((6, 14, 24, 11, 5)):
+        p.drawLine(8 + i * 12, 32 - h, 8 + i * 12, 32 + h)
     p.end()
     return QIcon(pix)
 
@@ -251,7 +238,7 @@ class VoiceTray(QSystemTrayIcon):
         QApplication.instance().aboutToQuit.connect(self.shutdown)
 
     def status(self, text, color, muted=False):
-        self.setIcon(microphone(color, muted))
+        self.setIcon(wave("#9CADC7" if muted else color))
         self.setToolTip(f"{APP_NAME} · {text}")
 
     def activate(self, reason):
