@@ -16,7 +16,7 @@ pub(super) trait Agent: Send + 'static {
 }
 
 pub(super) enum Update {
-    Activity(&'static str),
+    Progress(super::progress::Event),
     Approval(String, mpsc::Sender<bool>),
     Answer(String),
     Failed,
@@ -32,8 +32,10 @@ impl Sink {
         ensure!(!self.closed.load(Ordering::Acquire), "panel closed");
         Ok(())
     }
-    pub fn activity(&self, name: &'static str) {
-        let _ = self.tx.try_send(Update::Activity(name));
+    pub fn progress(&self, event: super::progress::Event) -> Result<()> {
+        self.check()?;
+        self.tx.send_blocking(Update::Progress(event))?;
+        Ok(())
     }
     pub fn approve(&self, description: String) -> Result<bool> {
         self.check()?;

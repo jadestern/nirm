@@ -1,12 +1,14 @@
 //! A tap opens a local question preview. No text is sent by the dictation path.
 mod agent;
 mod codex;
+mod progress;
 use agent::{Session, Update};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
     prelude::*,
     *,
 };
+use progress::Progress;
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -35,7 +37,8 @@ pub struct Panel {
     question: String,
     answer: String,
     session: Option<Session>,
-    activity: Option<&'static str>,
+    progress: Progress,
+    clock: Option<Task<()>>,
     approval: Option<mpsc::Sender<bool>>,
     updated: Instant,
 }
@@ -76,7 +79,8 @@ impl Panel {
                         question: String::new(),
                         answer: String::new(),
                         session: None,
-                        activity: None,
+                        progress: Progress::default(),
+                        clock: None,
                         approval: None,
                         updated: Instant::now(),
                     }
@@ -91,7 +95,7 @@ impl Panel {
         ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
-        self.activity = None;
+        self.progress = Progress::default();
         self.draft.clear();
         self.bullets = None;
         self.question.clear();
@@ -151,6 +155,16 @@ impl Panel {
         self.phase = Phase::Working;
         self.updated = Instant::now();
         cx.notify();
+        self.progress.begin();
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                async_io::Timer::after(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
         if self.session.is_none() {
             let (session, rx) = Session::open(codex::Codex::default());
             self.session = Some(session);
@@ -174,7 +188,13 @@ impl Panel {
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         self.updated = Instant::now();
         match update {
-            Update::Activity(name) => self.activity = Some(name),
+            Update::Progress(event) => {
+                let first = self.progress.preview.is_empty();
+                self.progress.apply(event);
+                if first && !self.progress.preview.is_empty() {
+                    self.scroll.set_offset(point(px(0.), px(0.)));
+                }
+            }
             Update::Approval(message, reply) => {
                 self.phase = Phase::Approval;
                 self.answer = message;
@@ -184,10 +204,13 @@ impl Panel {
             Update::Answer(text) => {
                 self.phase = Phase::Answer;
                 self.answer = text;
-                self.scroll.scroll_to_item(1);
+                self.clock = None;
+                self.progress.finish();
             }
             Update::Failed => {
                 self.session = None;
+                self.clock = None;
+                self.progress.finish();
                 self.phase = Phase::Failed;
                 self.answer =
                     "작업 완료를 확인하지 못했습니다. 다시 요청하기 전에 실행 결과를 확인하세요."
@@ -212,43 +235,118 @@ impl Render for Panel {
             Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
             Phase::Finishing => ("질문 정리 중", "마지막 문장을 확인하고 있어요"),
             Phase::Preview => ("질문 확인", "오른쪽 Ctrl 짧게 · 전송"),
-            Phase::Working => ("작업 중", name),
+            Phase::Working => (self.progress.status(), name),
             Phase::Approval => ("승인 요청", "이번 요청만 허용할까요?"),
             Phase::Answer => ("답변", "오른쪽 Ctrl 짧게 · 추가 질문"),
             Phase::Failed => ("연결 확인", "오른쪽 Ctrl 짧게 · 새 질문"),
         };
-        let title = match self.activity {
-            Some(tool) => format!("nirm    ·    {status}    /    {tool}"),
-            None => format!("nirm    ·    {status}"),
+        let suffix = if self.phase == Phase::Working && !status.ends_with("중") {
+            " 중"
+        } else {
+            ""
         };
+        let title = format!("nirm    ·    {status}{suffix}");
+        let working = self.phase == Phase::Working;
+        let showing_result = working || matches!(self.phase, Phase::Answer | Phase::Failed);
         let mut body = div()
             .id("nirm-answer")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .text_size(px(16.))
-            .child(
+            .text_size(px(16.));
+        let question = if self.question.is_empty() {
+            "무엇이 궁금하세요?".to_owned()
+        } else {
+            self.question.clone()
+        };
+        let writing = working && !self.progress.preview.is_empty();
+        if showing_result {
+            body = body.child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(question.replace('\n', "  ")),
+            );
+        } else {
+            body = body.child(
                 div()
                     .text_color(rgb(if self.question.is_empty() {
                         MUTED
                     } else {
                         0xe8f3f6
                     }))
-                    .child(if self.question.is_empty() {
-                        "무엇이 궁금하세요?".to_owned()
-                    } else {
-                        self.question.clone()
-                    }),
+                    .child(question),
             );
-        if !self.answer.is_empty() {
+        }
+        if working && !writing && !self.progress.note.is_empty() {
             body = body.child(
                 div()
-                    .mt_3()
-                    .pt_3()
+                    .mt_2()
+                    .text_size(px(15.))
+                    .line_clamp(2)
+                    .child(self.progress.note.clone()),
+            );
+        }
+        if self.progress.expanded || (working && !writing) {
+            let limit = if self.progress.expanded { 32 } else { 3 };
+            let mut list = div().mt_2().flex().flex_col().gap_1();
+            for step in self.progress.steps.iter().rev().take(limit) {
+                let (icon, color) = if step.failed {
+                    ("!", 0xffbb87)
+                } else if step.done {
+                    ("✓", MUTED)
+                } else {
+                    ("●", MINT)
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(7.))
+                        .bg(rgb(if step.done { 0x20353e } else { 0x25434a }))
+                        .text_color(rgb(color))
+                        .text_size(px(14.))
+                        .child(div().w(px(14.)).child(icon))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(format!("{}  {}", step.number, step.label)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(rgb(0xd7e6ea))
+                                .child(step.detail.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(format!("+{:.1}초", step.at.as_secs_f32())),
+                        ),
+                );
+            }
+            body = body.child(list);
+        }
+        let visible = if writing {
+            &self.progress.preview
+        } else {
+            &self.answer
+        };
+        if !visible.is_empty() && !self.progress.expanded {
+            body = body.child(
+                div()
+                    .mt_2()
+                    .pt_2()
                     .border_t_1()
                     .border_color(rgb(0x39525a))
-                    .child(self.answer.clone()),
+                    .child(visible.clone()),
             )
         }
         let mut footer = div()
@@ -258,6 +356,38 @@ impl Render for Panel {
             .text_size(px(14.))
             .text_color(rgb(MUTED))
             .child(hint);
+        if matches!(self.phase, Phase::Answer | Phase::Failed) && self.progress.count > 0 {
+            let label = if self.progress.expanded {
+                "답변으로".to_string()
+            } else {
+                format!("활동 {}건  ›", self.progress.count)
+            };
+            footer = footer.child(
+                div()
+                    .id("history")
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_color(rgb(MINT))
+                    .hover(|s| s.bg(rgb(0x304954)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.progress.expanded = !this.progress.expanded;
+                        this.scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    })),
+            );
+        }
+        if working {
+            footer = footer.child(div().text_color(rgb(MUTED)).child(
+                if self.progress.count == 0 {
+                    "닫으면 중단을 요청합니다".to_owned()
+                } else {
+                    format!("활동 {}건  ·  닫으면 중단 요청", self.progress.count)
+                },
+            ));
+        }
         if self.phase == Phase::Approval {
             for (id, label, accept) in [("deny", "거절", false), ("approve", "한 번 허용", true)]
             {
@@ -338,6 +468,16 @@ impl Render for Panel {
                     .text_size(px(15.))
                     .text_color(rgb(MINT))
                     .child(title)
+                    .child(div().flex_1())
+                    .when(showing_result || self.phase == Phase::Approval, |bar| {
+                        bar.child(
+                            div()
+                                .mr_3()
+                                .text_size(px(14.))
+                                .text_color(rgb(MUTED))
+                                .child(self.progress.time()),
+                        )
+                    })
                     .child(
                         div()
                             .id("close")

@@ -1,5 +1,6 @@
 //! Local Codex App Server, inheriting the user's CLI profile and tool registry.
 use super::agent::{Agent, Sink};
+use super::progress::{Event, Message};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{
@@ -100,7 +101,7 @@ impl Server {
         server.send(json!({"method":"initialized","params":{}}))?;
         let started = server.rpc("thread/start",json!({
             "ephemeral":true,
-            "developerInstructions":"니름은 한국어 음성 작업 패널이다. 사용자가 요청한 일을 사용 가능한 도구로 처리하고 결과부터 간결하게 표시하라. 작은 패널이므로 일반 텍스트와 • 목록을 선호한다. 날씨 등 현재 정보는 웹에서 직접 확인하고 출처명과 기준 시각을 밝혀라. 확인하지 못한 정보나 실행 결과를 지어내지 마라. 음성 인식이 모호하거나 되돌리기 어려운 작업, 결제, 외부 발송은 먼저 한 가지 확인 질문을 답변으로 남기고 다음 사용자 발화를 기다려라. 질문이 필요하면 일반 답변으로 질문하라."
+            "developerInstructions":"니름은 작은 한국어 음성 패널이다. 요청한 작업을 수행하고 답은 핵심부터 바로 읽을 수 있게 쓴다. 간단한 질문은 한두 문장으로 바로 답한다. 최신 정보는 필요한 항목을 한 번의 조회에 모으고, 독립적인 조회는 함께 시작한다. 신뢰할 수 있는 출처가 충분하면 반복 조회 없이 답하고 출처명과 기준 시각을 짧게 밝힌다. 부족하거나 상충하는 근거는 추가 검증한다. 도구 진행 상태는 패널에서 자동 표시하므로 관례적인 예고는 생략한다. 오래 걸리면 확인한 중간 결과를 간결하게 알려라. 확인하지 못한 정보나 작업 결과를 지어내지 마라. 음성이 모호하거나 되돌리기 어려운 작업, 결제, 외부 발송은 먼저 한 가지 확인 질문을 일반 답변으로 남기고 다음 사용자 발화를 기다려라."
         }),sink)?;
         server.thread_id = started["thread"]["id"]
             .as_str()
@@ -151,25 +152,27 @@ impl Server {
         )?;
         let id = started["turn"]["id"].as_str().context("turn")?.to_owned();
         self.turn = Some(id.clone());
+        sink.progress(Event::Accepted)?;
         let mut answer = None;
+        let mut stream = Stream::default();
         loop {
             let msg = self.next(sink)?;
             let p = &msg["params"];
             if p["threadId"] != self.thread_id {
                 continue;
             }
-            let item = &p["item"];
+            let method = msg["method"].as_str().unwrap_or_default();
+            if p["turnId"] == id {
+                if let Some(event) = stream.event(method, p) {
+                    sink.progress(event)?;
+                }
+                if method == "item/completed"
+                    && let Some(text) = answer_text(&p["item"])
+                {
+                    answer = Some(text.to_owned());
+                }
+            }
             match msg["method"].as_str() {
-                Some("item/started") if p["turnId"] == id => {
-                    if let Some(status) = activity(item) {
-                        sink.activity(status)
-                    }
-                }
-                Some("item/completed") if p["turnId"] == id => {
-                    if let Some(text) = answer_text(item) {
-                        answer = Some(text.to_owned())
-                    }
-                }
                 Some("turn/completed") if p["turn"]["id"] == id => {
                     self.turn = None;
                     ensure!(p["turn"]["status"] == "completed", "turn failed");
@@ -181,16 +184,132 @@ impl Server {
     }
 }
 
-fn activity(item: &V) -> Option<&'static str> {
-    Some(match item["type"].as_str()? {
-        "webSearch" => "웹 검색",
-        "commandExecution" => "터미널 실행",
-        "fileChange" => "파일 변경",
-        "mcpToolCall" | "dynamicToolCall" => "연결 도구 사용",
-        "imageGeneration" => "이미지 생성",
-        "collabAgentToolCall" | "subAgentActivity" => "에이전트 작업",
-        _ => return None,
-    })
+// Route only visible assistant messages and known tool metadata. A tool may
+// report its actual action for the first time on item/completed.
+#[derive(Default)]
+struct Stream {
+    current: Option<(String, Message)>,
+}
+impl Stream {
+    fn event(&mut self, method: &str, params: &V) -> Option<Event> {
+        if method == "item/agentMessage/delta" {
+            let (id, kind) = self.current.as_ref()?;
+            if params["itemId"] != *id {
+                return None;
+            }
+            return Some(Event::Text {
+                id: id.clone(),
+                kind: *kind,
+                text: params["delta"].as_str()?.into(),
+                replace: false,
+            });
+        }
+        let done = match method {
+            "item/started" => false,
+            "item/completed" => true,
+            _ => return None,
+        };
+        let item = &params["item"];
+        let id = item["id"].as_str()?.to_owned();
+        if item["type"] == "agentMessage" {
+            let kind = match item["phase"].as_str() {
+                Some("commentary") => Message::Note,
+                Some("partial_answer") => Message::Partial,
+                Some("final_answer") => Message::Answer,
+                _ => {
+                    self.current = None;
+                    return None;
+                }
+            };
+            self.current = (!done).then(|| (id.clone(), kind));
+            let text = item["text"].as_str()?;
+            if text.is_empty() || (done && kind == Message::Answer) {
+                return None;
+            }
+            return Some(Event::Text {
+                id,
+                kind,
+                text: text.into(),
+                replace: true,
+            });
+        }
+        let (label, detail) = match item["type"].as_str()? {
+            "webSearch" => web_detail(item),
+            "commandExecution" => (
+                "터미널 실행",
+                match item["commandActions"][0]["type"].as_str() {
+                    Some("read") => "파일 읽기",
+                    Some("listFiles") => "파일 목록 확인",
+                    Some("search") => "내용 검색",
+                    _ => "",
+                }
+                .to_owned(),
+            ),
+            "fileChange" => ("파일 변경", String::new()),
+            "mcpToolCall" | "dynamicToolCall" => {
+                ("연결 도구 사용", short(item["tool"].as_str().unwrap_or("")))
+            }
+            "imageGeneration" => ("이미지 생성", String::new()),
+            "imageView" => ("이미지 확인", String::new()),
+            "collabAgentToolCall" => ("에이전트 작업", String::new()),
+            _ => return None,
+        };
+        let failed = matches!(
+            item["status"].as_str(),
+            Some("failed" | "declined" | "cancelled" | "canceled")
+        ) || item["success"] == false
+            || item["exitCode"].as_i64().is_some_and(|c| c != 0);
+        Some(Event::Tool {
+            id,
+            label,
+            detail,
+            done,
+            failed,
+        })
+    }
+}
+
+fn short(s: &str) -> String {
+    let clean = crate::dictation::clean(s);
+    let mut t = clean.chars().take(56).collect::<String>();
+    if t.len() < clean.len() {
+        t.push('…')
+    }
+    t
+}
+
+fn web_detail(item: &V) -> (&'static str, String) {
+    let a = &item["action"];
+    let text = a["url"]
+        .as_str()
+        .or_else(|| a["query"].as_str())
+        .or_else(|| a["queries"][0].as_str())
+        .or_else(|| item["query"].as_str())
+        .unwrap_or("")
+        .trim();
+    // Never display URL paths, credentials, fragments or query parameters.
+    if let Some((_, rest)) = text.split_once("://") {
+        let host = rest
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('@')
+            .next()
+            .unwrap_or("");
+        return (
+            if a["type"] == "findInPage" {
+                "페이지 검색"
+            } else {
+                "페이지 확인"
+            },
+            short(host),
+        );
+    }
+    if text.is_empty() {
+        ("웹 조회", String::new())
+    } else {
+        ("웹 검색", short(text))
+    }
 }
 
 fn answer_text(item: &V) -> Option<&str> {
@@ -262,11 +381,6 @@ mod tests {
     use super::*;
     #[test]
     fn only_show_final_agent_text_and_actual_tools() {
-        assert_eq!(activity(&json!({"type":"webSearch"})), Some("웹 검색"));
-        assert_eq!(
-            activity(&json!({"type":"commandExecution"})),
-            Some("터미널 실행")
-        );
         for t in ["reasoning", "mcpToolCall", "webSearch"] {
             assert_eq!(answer_text(&json!({"type":t,"text":"private"})), None);
         }
@@ -278,5 +392,57 @@ mod tests {
             answer_text(&json!({"type":"agentMessage","phase":"final_answer","text":"  result "})),
             Some("result")
         );
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    #[test]
+    fn match_public_deltas_and_block_unrelated_output() {
+        let mut s = Stream::default();
+        let d = json!({"itemId":"a","delta":"첫 글자"});
+        assert!(s.event("item/agentMessage/delta", &d).is_none());
+        for (phase, expected) in [
+            ("commentary", Message::Note),
+            ("partial_answer", Message::Partial),
+            ("final_answer", Message::Answer),
+        ] {
+            let item = json!({"item":{"type":"agentMessage","id":"a","phase":phase,"text":""}});
+            s.event("item/started", &item);
+            assert!(s.event("item/reasoning/textDelta", &d).is_none());
+            assert!(s.event("item/commandExecution/outputDelta", &d).is_none());
+            assert!(
+                s.event(
+                    "item/agentMessage/delta",
+                    &json!({"itemId":"other","delta":"ignore"})
+                )
+                .is_none()
+            );
+            assert!(
+                matches!(s.event("item/agentMessage/delta",&d),Some(Event::Text{kind,text,..}) if kind==expected && text=="첫 글자")
+            );
+            s.event("item/completed", &item);
+            assert!(s.event("item/agentMessage/delta", &d).is_none());
+        }
+    }
+
+    #[test]
+    fn only_surface_safe_tool_details() {
+        let mut s = Stream::default();
+        let message = json!({"item":{"id":"w","type":"webSearch","action":{"type":"openPage","url":"https://user:password@example.org/private?token=a"}}});
+        assert!(
+            matches!(s.event("item/completed",&message),Some(Event::Tool{done:true,detail,..}) if detail=="example.org")
+        );
+        let command =
+            json!({"item":{"type":"commandExecution","id":"c","command":"secret","exitCode":1}});
+        assert!(
+            matches!(s.event("item/completed",&command),Some(Event::Tool{failed:true,detail,..}) if detail.is_empty())
+        );
+        assert_eq!(
+            web_detail(&json!({"action":{"type":"search","queries":["런타임 최신 버전"]}})).1,
+            "런타임 최신 버전"
+        );
+        assert_eq!(web_detail(&json!({"action":null,"query":""})).0, "웹 조회");
     }
 }
