@@ -449,7 +449,11 @@ impl Voice {
                 }
             }
             "level" => {
-                if let Some(h) = self.caption
+                if self.menu.mode == Some(Mode::Ask) {
+                    if let (Some(h), Some(rms)) = (self.panel, v["rms"].as_f64()) {
+                        let _ = h.update(cx, |v, _, c| v.meter(rms as f32, c));
+                    }
+                } else if let Some(h) = self.caption
                     && let Some(rms) = v["rms"].as_f64()
                 {
                     let _ = h.update(cx, |v, _, c| v.meter(rms as f32, c));
@@ -775,6 +779,7 @@ pub fn run(listen: bool) -> Result<()> {
     voice.sync();
     gpui_platform::application().run(move |cx| {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
+        crate::ink::install(cx);
         gpui_component::init(cx);
         cx.spawn(async move |cx| {
             while let Ok(event) = rx.recv().await {

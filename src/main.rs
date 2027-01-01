@@ -8,6 +8,7 @@ mod dictation;
 mod engine;
 mod formatting;
 mod hotkey;
+mod ink;
 mod learning;
 mod onnx;
 mod review;
@@ -21,6 +22,11 @@ mod worker;
 
 fn main() -> anyhow::Result<()> {
     match std::env::args().nth(1).as_deref() {
+        #[cfg(debug_assertions)]
+        Some("--demo-ask") => {
+            ask::demo();
+            Ok(())
+        }
         #[cfg(debug_assertions)]
         Some("--demo") => {
             demo();
@@ -44,6 +50,7 @@ fn main() -> anyhow::Result<()> {
 fn demo() {
     gpui_platform::application().run(|cx| {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
+        crate::ink::install(cx);
         let task = caption::Caption::open(cx, true);
         cx.spawn(async move |cx| {
             let h = task.await.unwrap();

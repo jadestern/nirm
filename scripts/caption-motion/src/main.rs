@@ -56,6 +56,12 @@ fn main() {
     );
     if std::env::args().nth(1).as_deref() == Some("--rust") {
         track(
+            "SETTLE",
+            timeline!(
+                at 0. => 0.3, animate 0. => 1., Easing::CubicBezier(0.22, 0.61, 0.24, 1.)
+            ),
+        );
+        track(
             "RISE",
             timeline!(
                 at 0. => 0.21666667, animate 0. => 1., Easing::CubicBezier(0.19, 0.73, 0.28, 1.)

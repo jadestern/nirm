@@ -14,10 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MINT: u32 = 0x87edd6;
-const MUTED: u32 = 0xb6c7cf;
-
-#[derive(PartialEq)]
+use crate::{
+    curves::*,
+    ink::{self, Ink, MINT, MUTED},
+};
+#[derive(PartialEq, Copy, Clone)]
 enum Phase {
     Listening,
     Finishing,
@@ -29,6 +30,12 @@ enum Phase {
 }
 
 pub struct Panel {
+    meter: ink::Meter,
+    height: ink::Extent,
+    region: f32,
+    reduced: bool,
+    shown: Phase,
+    changed: Instant,
     focus: FocusHandle,
     phase: Phase,
     draft: String,
@@ -45,12 +52,12 @@ pub struct Panel {
 
 impl Panel {
     pub fn open(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Self>>> {
-        let bounds = Bounds::centered(None, size(px(576.), px(288.)), cx);
+        let bounds = Bounds::centered(None, size(px(ink::WIDTH), px(360.)), cx);
         let kind = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "nirm-ask".into(),
                 anchor: Anchor::BOTTOM,
-                margin: Some((px(0.), px(0.), px(36.), px(0.))),
+                margin: Some((px(0.), px(0.), px(ink::BOTTOM), px(0.))),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 ..Default::default()
             })
@@ -73,6 +80,12 @@ impl Panel {
                     Self {
                         focus,
                         phase: Phase::Listening,
+                        meter: Default::default(),
+                        height: ink::Extent::new(142.),
+                        region: 0.,
+                        reduced: ink::reduced(),
+                        shown: Phase::Listening,
+                        changed: Instant::now(),
                         draft: String::new(),
                         bullets: None,
                         scroll: ScrollHandle::new(),
@@ -87,6 +100,11 @@ impl Panel {
                 })
             },
         )
+    }
+    pub fn meter(&mut self, rms: f32, cx: &mut Context<Self>) {
+        if !self.reduced && self.phase == Phase::Listening && self.meter.set(rms) {
+            cx.notify()
+        }
     }
     pub fn expired(&self) -> bool {
         !matches!(
@@ -229,7 +247,7 @@ impl Panel {
     }
 }
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.session.as_ref().map_or("Codex", |s| s.name);
         let (status, hint) = match self.phase {
             Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
@@ -245,8 +263,61 @@ impl Render for Panel {
         } else {
             ""
         };
-        let title = format!("nirm    ·    {status}{suffix}");
+        let title = format!("니름 AI   ·   {status}{suffix}");
         let working = self.phase == Phase::Working;
+        let now = Instant::now();
+        if self.shown != self.phase {
+            self.shown = self.phase;
+            self.changed = now;
+        }
+        let age = now.duration_since(self.changed).as_secs_f32();
+        let busy = working || self.phase == Phase::Finishing;
+        let desired = match self.phase {
+            Phase::Listening | Phase::Preview | Phase::Finishing => {
+                if self.question.lines().count() > 2 || self.question.len() > 140 {
+                    264.
+                } else {
+                    182.
+                }
+            }
+            Phase::Working => 320.,
+            _ => 360.,
+        };
+        let h = self
+            .height
+            .target(desired, now, self.reduced)
+            .round()
+            .min(360.);
+        if self.region != h {
+            let view = win.viewport_size();
+            win.set_input_region(Some(&[Bounds::new(
+                point(px(0.), view.height - px(h)),
+                size(view.width, px(h)),
+            )]));
+            self.region = h;
+        }
+        if !self.reduced && (busy || age < 0.3 || self.height.moving(now) || self.meter.moving()) {
+            win.request_animation_frame();
+        }
+        let enter = if self.reduced {
+            1.
+        } else {
+            ink::sample(SETTLE, age)
+        };
+        let icon = if busy {
+            ink::pulse(age, self.reduced)
+        } else if self.phase == Phase::Listening {
+            self.meter.wave(self.reduced)
+        } else {
+            ink::mark(
+                matches!(self.phase, Phase::Failed | Phase::Approval),
+                if self.reduced {
+                    1.
+                } else {
+                    ink::sample(CHECK, age).clamp(0., 1.)
+                },
+            )
+        };
         let showing_result = working || matches!(self.phase, Phase::Answer | Phase::Failed);
         let mut body = div()
             .id("nirm-answer")
@@ -254,7 +325,11 @@ impl Render for Panel {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .text_size(px(16.));
+            .type_style(ink::ANSWER)
+            .mx(px(ink::INSET))
+            .mt(px(6. * (1. - enter)))
+            .mb(px(12.))
+            .opacity(0.75 + 0.25 * enter);
         let question = if self.question.is_empty() {
             "무엇이 궁금하세요?".to_owned()
         } else {
@@ -264,7 +339,7 @@ impl Render for Panel {
         if showing_result {
             body = body.child(
                 div()
-                    .text_size(px(14.))
+                    .type_style(ink::LABEL)
                     .text_color(rgb(MUTED))
                     .truncate()
                     .child(question.replace('\n', "  ")),
@@ -272,10 +347,11 @@ impl Render for Panel {
         } else {
             body = body.child(
                 div()
+                    .type_style(ink::QUESTION)
                     .text_color(rgb(if self.question.is_empty() {
                         MUTED
                     } else {
-                        0xe8f3f6
+                        ink::TEXT
                     }))
                     .child(question),
             );
@@ -284,7 +360,7 @@ impl Render for Panel {
             body = body.child(
                 div()
                     .mt_2()
-                    .text_size(px(15.))
+                    .type_style(ink::TITLE)
                     .line_clamp(2)
                     .child(self.progress.note.clone()),
             );
@@ -294,7 +370,7 @@ impl Render for Panel {
             let mut list = div().mt_2().flex().flex_col().gap_1();
             for step in self.progress.steps.iter().rev().take(limit) {
                 let (icon, color) = if step.failed {
-                    ("!", 0xffbb87)
+                    ("!", ink::WARNING)
                 } else if step.done {
                     ("✓", MUTED)
                 } else {
@@ -308,9 +384,9 @@ impl Render for Panel {
                         .px_2()
                         .py_1()
                         .rounded(px(7.))
-                        .bg(rgb(if step.done { 0x20353e } else { 0x25434a }))
+                        .bg(rgb(if step.done { ink::ACTION } else { ink::EDGE }))
                         .text_color(rgb(color))
-                        .text_size(px(14.))
+                        .type_style(ink::LABEL)
                         .child(div().w(px(14.)).child(icon))
                         .child(
                             div()
@@ -322,13 +398,14 @@ impl Render for Panel {
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .text_color(rgb(0xd7e6ea))
+                                .text_color(rgb(ink::TEXT))
                                 .child(step.detail.clone()),
                         )
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .child(format!("+{:.1}초", step.at.as_secs_f32())),
+                                .type_style(ink::TIME)
+                                .child(format!("+{:.1}s", step.at.as_secs_f32())),
                         ),
                 );
             }
@@ -345,17 +422,11 @@ impl Render for Panel {
                     .mt_2()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(0x39525a))
+                    .border_color(rgb(ink::EDGE))
                     .child(visible.clone()),
             )
         }
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(px(14.))
-            .text_color(rgb(MUTED))
-            .child(hint);
+        let mut footer = div().actions().child(hint);
         if matches!(self.phase, Phase::Answer | Phase::Failed) && self.progress.count > 0 {
             let label = if self.progress.expanded {
                 "답변으로".to_string()
@@ -370,7 +441,7 @@ impl Render for Panel {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(rgb(MINT))
-                    .hover(|s| s.bg(rgb(0x304954)))
+                    .hover(|s| s.bg(rgb(ink::EDGE)))
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.progress.expanded = !this.progress.expanded;
@@ -431,7 +502,7 @@ impl Render for Panel {
                         .px_3()
                         .py_1()
                         .bg(rgb(MINT))
-                        .text_color(rgb(0x192b33))
+                        .text_color(rgb(ink::PANEL))
                         .child("질문 보내기")
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.phase == Phase::Listening {
@@ -442,54 +513,79 @@ impl Render for Panel {
                         })),
                 )
         }
-        div()
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .font_family("IBM Plex Sans KR")
-            .bg(rgb(0x192b33))
-            .text_color(rgb(0xe8f3f6))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(rgb(0x455e67))
-            .on_key_down(cx.listener(|_, e: &KeyDownEvent, w, _| {
-                if e.keystroke.key == "escape" {
-                    w.remove_window()
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(15.))
-                    .text_color(rgb(MINT))
-                    .child(title)
-                    .child(div().flex_1())
-                    .when(showing_result || self.phase == Phase::Approval, |bar| {
-                        bar.child(
+        div().size_full().flex().flex_col().justify_end().child(
+            div()
+                .surface()
+                .w_full()
+                .h(px(h))
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|_, e: &KeyDownEvent, w, _| {
+                    if e.keystroke.key == "escape" {
+                        w.remove_window()
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .type_style(ink::TITLE)
+                        .px(px(ink::INSET))
+                        .h(px(ink::HEADER))
+                        .flex_shrink_0()
+                        .gap(px(ink::GAP))
+                        .child(icon)
+                        .text_color(rgb(MINT))
+                        .child(title)
+                        .child(div().flex_1())
+                        .when(showing_result || self.phase == Phase::Approval, |bar| {
+                            bar.child(
+                                div()
+                                    .mr_3()
+                                    .type_style(ink::LABEL)
+                                    .text_color(rgb(MUTED))
+                                    .child(self.progress.time()),
+                            )
+                        })
+                        .child(
                             div()
-                                .mr_3()
-                                .text_size(px(14.))
+                                .id("close")
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
                                 .text_color(rgb(MUTED))
-                                .child(self.progress.time()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("close")
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .text_color(rgb(MUTED))
-                            .child("닫기   ×")
-                            .on_click(|_, w, _| w.remove_window()),
-                    ),
-            )
-            .child(body)
-            .child(footer)
+                                .child("닫기   ×")
+                                .on_click(|_, w, _| w.remove_window()),
+                        ),
+                )
+                .child(body)
+                .child(footer),
+        )
     }
+}
+
+/// Replay synthetic states without starting a microphone or an agent session.
+#[cfg(debug_assertions)]
+pub fn demo() {
+    gpui_platform::application().run(|cx|{
+ cx.set_quit_mode(gpui::QuitMode::Explicit);
+ ink::install(cx);
+ let task=Panel::open(cx);
+ cx.spawn(async move|cx|{
+ let h=task.await.unwrap();
+ for frame in 0..4 {
+ h.update(cx,|v,_,cx|match frame {
+ 0=>v.update_text("오늘 회의에서 정한 다음 작업을 정리해 줘.".into(),cx),
+ 1=>{v.phase=Phase::Working;v.progress.begin();v.apply(Update::Progress(progress::Event::Accepted),cx);
+ for (id,label,detail,done) in [("1","문서 읽기","디자인 리뷰 회의록",true),("2","검색","후속 작업",false)]{
+ v.apply(Update::Progress(progress::Event::Tool{id:id.into(),label,detail:detail.into(),done,failed:false}),cx);}
+ },
+ 2=>v.apply(Update::Answer("금요일 배포 전까지 세 가지 작업이 남았어요.\n\n1. 로그인 화면의 오류 문구 수정\n2. 모바일에서 글자 크기와 줄바꿈 확인\n3. 수정본을 팀에 공유하고 검토 요청".into()),cx),
+ _=>v.apply(Update::Approval("회의록에 작업 목록을 추가합니다.".into(),mpsc::channel().0),cx)
+ }).unwrap();
+ async_io::Timer::after(std::time::Duration::from_secs(2)).await;
+ }
+ cx.update(|cx|cx.quit());
+ }).detach();
+ });
 }

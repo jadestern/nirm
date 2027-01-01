@@ -1,5 +1,6 @@
 //! The window never takes keyboard or pointer focus. Only the native UI clock
 //! interpolates the baked tracks. It has no access to the input method.
+use crate::ink::{self, Ink, sample};
 mod lettering;
 use crate::curves::*;
 use gpui::{
@@ -23,14 +24,6 @@ fn exit_progress(age: Duration, reduced: bool) -> f32 {
     sample(CLOSE, progress * (CLOSE.len() - 1) as f32 / FPS)
 }
 
-fn sample(track: &[f32], s: f32) -> f32 {
-    let n = s.max(0.) * FPS;
-    let i = n as usize;
-    if i + 1 >= track.len() {
-        return track[track.len() - 1];
-    }
-    track[i] + (track[i + 1] - track[i]) * n.fract()
-}
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Stage {
     #[default]
@@ -63,9 +56,8 @@ pub struct Caption {
     changed: Instant,
     lettering: lettering::Lettering,
     resized: Instant,
-    level_at: Instant,
-    levels: [f32; 7],
-    previous: [f32; 7],
+    meter: ink::Meter,
+    height: ink::Extent,
     origin: f32,
     reduced: bool,
 }
@@ -74,13 +66,11 @@ impl Caption {
         let bounds = Bounds::centered(
             None,
             size(
-                px(580.),
-                px(136.
-                    + if push {
-                        26. * (lettering::MAX_ROWS - 2) as f32
-                    } else {
-                        0.
-                    }),
+                px(ink::WIDTH + 24.),
+                px(ink::HEADER
+                    + ink::FOOTER
+                    + 42.
+                    + ink::LIVE.line * if push { lettering::MAX_ROWS as f32 } else { 2. }),
             ),
             cx,
         );
@@ -97,7 +87,7 @@ impl Caption {
                     namespace: "stt-caption".into(),
                     anchor: Anchor::BOTTOM,
                     exclusive_zone: Some(px(0.)),
-                    margin: Some((px(0.), px(0.), px(36.), px(0.))),
+                    margin: Some((px(0.), px(0.), px(ink::BOTTOM - 12.), px(0.))),
                     keyboard_interactivity: KeyboardInteractivity::None,
                     ..Default::default()
                 }),
@@ -116,11 +106,10 @@ impl Caption {
                     changed: now,
                     lettering: lettering::Lettering::default(),
                     resized: now,
-                    level_at: now,
-                    levels: [0.; 7],
-                    previous: [0.; 7],
+                    meter: Default::default(),
+                    height: ink::Extent::new(0.),
                     origin: 0.,
-                    reduced: std::env::var("STT_REDUCED_MOTION").is_ok_and(|s| s == "1"),
+                    reduced: ink::reduced(),
                 })
             },
         )
@@ -166,20 +155,9 @@ impl Caption {
         }
         cx.notify()
     }
-    fn bars(&self) -> [f32; 7] {
-        let t = self.progress(LEVEL, self.level_at);
-        std::array::from_fn(|i| self.previous[i] + t * (self.levels[i] - self.previous[i]))
-    }
     pub fn meter(&mut self, rms: f32, cx: &mut Context<Self>) {
-        let value = ((rms - 0.002).max(0.) * 8.).sqrt().min(1.);
-        if value == 0. && self.levels == [0.; 7] {
-            return;
-        }
-        self.previous = self.bars();
-        self.level_at = Instant::now();
-        self.levels.rotate_left(1);
-        self.levels[6] = value;
-        if matches!(self.stage, Stage::Listen | Stage::Hold) {
+        if !self.reduced && matches!(self.stage, Stage::Listen | Stage::Hold) && self.meter.set(rms)
+        {
             cx.notify()
         }
     }
@@ -199,6 +177,9 @@ impl Render for Caption {
         } else {
             0.
         };
+        let extra = self
+            .height
+            .target(self.lettering.extra_height(), now, self.reduced);
         let working = matches!(self.stage, Stage::Process | Stage::Finish);
         if !self.reduced
             && (working
@@ -206,141 +187,95 @@ impl Render for Caption {
                 || (closing && elapsed < DONE_END)
                 || self.resized.elapsed().as_secs_f32() < 0.36
                 || self.lettering.active(now)
-                || self.level_at.elapsed().as_secs_f32() < 0.11)
+                || self.meter.moving()
+                || self.height.moving(now))
         {
             win.request_animation_frame();
         }
         let f = self.extent();
         let intro = self.progress(ENTER, self.opened);
-        let compact = if self.push { 300. } else { 258. };
-        let width = compact + (556. - compact) * f;
-        let accent = if self.stage == Stage::Blocked {
-            rgb(0xffc680)
+        let blocked = self.stage == Stage::Blocked;
+        let compact = if blocked { 350. } else { 200. };
+        let width = compact + (ink::WIDTH - compact) * f;
+        let icon = if working {
+            ink::pulse(age, self.reduced)
+        } else if blocked || closing || self.stage == Stage::Done {
+            ink::mark(blocked, self.progress(CHECK, self.changed).clamp(0., 1.))
         } else {
-            rgb(0x87edd6)
+            self.meter.wave(self.reduced)
         };
-        let mut icon = div()
-            .w(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.));
-        if matches!(self.stage, Stage::Done | Stage::Blocked) {
-            let progress = self.progress(CHECK, self.changed);
-            icon = icon.child(div().text_size(px(21.)).opacity(progress).child(
-                if self.stage == Stage::Done {
-                    "✓"
-                } else {
-                    "!"
-                },
-            ));
-        } else if working {
-            for i in 0..3 {
-                let v = if self.reduced {
-                    0.
-                } else {
-                    sample(PULSE, (age - i as f32 * 0.11).rem_euclid(0.9))
-                };
-                icon = icon.child(
-                    div()
-                        .w(px(5.))
-                        .mx(px(1.))
-                        .rounded_full()
-                        .bg(accent)
-                        .h(px(5. + 7. * v)),
-                );
-            }
-        } else {
-            for (i, v) in self.bars().iter().enumerate() {
-                icon = icon.child(
-                    div()
-                        .w(px(3.))
-                        .h(px(4. + v * (22. - (i as f32 - 3.).abs() * 2.8)))
-                        .rounded_full()
-                        .bg(accent),
-                );
-            }
-        }
         let mut head = div()
             .flex()
             .items_center()
-            .h(px(52. - 7. * f))
+            .h(px(ink::HEADER))
             .flex_shrink_0()
-            .gap(px(10.))
-            .text_size(px(14.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(accent)
+            .px(px(ink::INSET))
+            .gap(px(ink::GAP))
+            .type_style(ink::TITLE)
+            .text_color(rgb(if blocked { ink::WARNING } else { ink::MINT }))
             .child(icon)
-            .child(
-                if self.push
-                    && !self.text.is_empty()
-                    && matches!(self.stage, Stage::Listen | Stage::Hold)
-                {
-                    if self.lettering.clipped() {
-                        "입력 미리보기 · 뒷부분"
-                    } else {
-                        "입력 미리보기"
-                    }
-                } else {
-                    self.stage.label()
-                },
-            )
-            .child(div().flex_1());
-        if !matches!(self.stage, Stage::Finish | Stage::Done)
-            && (self.stage != Stage::Blocked || width > 400.)
-        {
-            head = head
-                .child(
-                    div()
-                        .text_color(rgb(0xd4e1e6))
-                        .bg(rgb(0x263a44))
-                        .border_1()
-                        .border_color(rgb(0x49606a))
-                        .rounded(px(6.))
-                        .px(px(7.))
-                        .py(px(2.))
-                        .child(if self.push {
-                            "오른쪽 Ctrl"
-                        } else {
-                            "트레이"
-                        }),
-                )
-                .child(div().text_color(rgb(0xb6c7cf)).child(if self.push {
-                    if self.text.contains('\n') {
-                        "여러 줄 · 미지원 시 검토"
-                    } else {
-                        "떼면 입력"
-                    }
-                } else {
-                    "마치기"
-                }));
+            .child(self.stage.label());
+        if width > 455. && self.push && !blocked {
+            head = head.child(div().flex_1()).child(
+                div()
+                    .type_style(ink::TIME)
+                    .text_color(rgb(ink::MUTED))
+                    .child("R Ctrl"),
+            );
         }
         let mut panel = div()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
+            .surface()
             .w(px(width))
-            .h(px(54. + (58. + self.lettering.extra_height()) * f))
-            .px(px(19.))
-            .rounded(px(27. - 8. * f))
-            .bg(rgb(0x192b33))
-            .border_1()
-            .border_color(rgb(0x455e67))
+            .h(px(ink::HEADER
+                + 2.
+                + (ink::FOOTER + 2. * ink::LIVE.line + 12. + extra) * f))
             .shadow_lg()
             .child(head);
-        if f > 0.48 {
-            panel = panel.child(
-                div()
-                    .absolute()
-                    .top(px(45.))
-                    .left(px((width - lettering::WIDTH) * 0.5 - 1.))
-                    .opacity(((f - 0.48) / 0.43).clamp(0., 1.))
-                    .child(self.lettering.view(now)),
-            );
+        if f > 0.8 {
+            let alpha = ((f - 0.8) * 5.).clamp(0., 1.);
+            panel = panel
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(ink::HEADER))
+                        .left(px((width - lettering::WIDTH) * 0.5 - 1.))
+                        .opacity(alpha)
+                        .child(self.lettering.view(now)),
+                )
+                .child(
+                    div()
+                        .actions()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .opacity(alpha)
+                        .child(if self.lettering.clipped() {
+                            "입력 미리보기 · 뒷부분"
+                        } else if self.push {
+                            "입력 미리보기"
+                        } else {
+                            "니름  ·  받아쓰기"
+                        })
+                        .child(if blocked {
+                            "최근 받아쓰기에서 확인"
+                        } else if closing {
+                            "입력 요청 완료"
+                        } else if working {
+                            "정리 중"
+                        } else if self.push {
+                            if self.text.contains('\n') {
+                                "여러 줄 · 미지원 시 검토"
+                            } else {
+                                "키를 떼면 입력"
+                            }
+                        } else {
+                            "연속 받아쓰기"
+                        }),
+                );
         }
         div()
             .size_full()
-            .font_family("IBM Plex Sans KR")
             .flex()
             .flex_col()
             .items_center()

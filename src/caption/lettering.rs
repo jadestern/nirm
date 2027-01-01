@@ -1,13 +1,14 @@
 //! Shape the full caption once per revision. Animate glyphs from that layout,
 //! keeping every glyph in a grapheme cluster on the same clock.
 use super::{REVEAL, RISE, sample};
+use crate::ink;
 use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const WIDTH: f32 = 516.;
+pub const WIDTH: f32 = ink::WIDTH - 2. * (ink::INSET + 1.);
 pub const MAX_ROWS: usize = 8;
-const SIZE: f32 = 18.;
+const SIZE: f32 = ink::LIVE.size;
 const TAIL: usize = 256;
 
 fn tail(s: &str) -> &str {
@@ -93,7 +94,7 @@ fn delay(index: usize, count: usize) -> Duration {
 
 impl Lettering {
     pub fn extra_height(&self) -> f32 {
-        26. * self.rows.saturating_sub(2) as f32
+        ink::LIVE.line * self.rows.saturating_sub(2) as f32
     }
     pub fn clipped(&self) -> bool {
         self.clipped
@@ -122,8 +123,8 @@ impl Lettering {
         }
         let run = TextRun {
             len: visible.len(),
-            font: font("IBM Plex Sans KR"),
-            color: rgb(0xf6fafb).into(),
+            font: ink::LIVE.font(),
+            color: rgb(ink::TEXT).into(),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -158,7 +159,7 @@ impl Lettering {
         for line in &lines {
             let mut wraps = line.wrap_boundaries().iter().peekable();
             let mut x0 = px(0.);
-            let baseline = (px(26.) + line.ascent() - line.descent()) / 2.;
+            let baseline = (px(ink::LIVE.line) + line.ascent() - line.descent()) / 2.;
             for (run_ix, run) in line.runs().iter().enumerate() {
                 for (glyph_ix, g) in run.glyphs.iter().enumerate() {
                     if wraps
@@ -174,9 +175,9 @@ impl Lettering {
                     }
                     let y = baseline
                         + px(if total == 1 {
-                            13.
+                            ink::LIVE.line / 2.
                         } else {
-                            26. * (row - skip) as f32
+                            ink::LIVE.line * (row - skip) as f32
                         });
                     let cluster = starts
                         .partition_point(|&i| i <= offset + g.index)
@@ -256,7 +257,7 @@ impl Lettering {
         let mut group = div()
             .relative()
             .w(px(WIDTH))
-            .h(px(52. + self.extra_height()))
+            .h(px(2. * ink::LIVE.line + self.extra_height()))
             .flex_shrink_0()
             .overflow_hidden();
         for letter in &self.letters {
@@ -279,12 +280,9 @@ impl Lettering {
                     ),
                 );
             } else {
-                let color = Rgba {
-                    r: 0.74 + 0.225 * pose.stable,
-                    g: 0.812 + 0.168 * pose.stable,
-                    b: 0.843 + 0.141 * pose.stable,
-                    a: pose.alpha,
-                };
+                let color = rgb(ink::MUTED)
+                    .blend(rgb(ink::TEXT).opacity(pose.stable))
+                    .opacity(pose.alpha);
                 glyphs.push((origin, font, id, color));
             }
         }
