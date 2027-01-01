@@ -17,6 +17,7 @@ pub enum Event {
     Review,
     Archive(V),
     Resume(V),
+    Forget(String),
     Clear,
     Draft,
     Quick,
@@ -665,6 +666,7 @@ impl Voice {
             },
             Event::Term if free => self.open(cx, String::new(), false, false, true).await,
             Event::Archive(spec) if free => {
+                self.close_panel(cx);
                 if self
                     .archive
                     .as_mut()
@@ -676,6 +678,7 @@ impl Voice {
                     }
                 }
             }
+            Event::Forget(id) => crate::ask::forget(&id),
             Event::Resume(data) if free => {
                 self.close_panel(cx);
                 crate::ask::resume(data);

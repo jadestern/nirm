@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use threads::{HUB, Route};
-pub use threads::{poll, reset, resume};
+pub use threads::{forget, poll, reset, resume};
 
 use crate::{
     curves::*,

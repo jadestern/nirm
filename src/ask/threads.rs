@@ -251,6 +251,24 @@ impl Hub {
         Route::Message(msg)
     }
     fn pick(&mut self, approvals: bool) -> Route {
+        if !approvals {
+            for row in archive::recent() {
+                let Some(id) = row[0].as_str() else { continue };
+                if self.chats.iter().any(|c| c.id == id) {
+                    continue;
+                }
+                let mut c = Chat {
+                    id: id.into(),
+                    model: Engine::configured(),
+                    question: row[1].as_str().unwrap_or("").into(),
+                    answer: row[2].as_str().unwrap_or("").into(),
+                    handoff: row[3].as_str().unwrap_or("").into(),
+                    ..Default::default()
+                };
+                c.remember(c.question.clone(), c.answer.clone());
+                self.chats.push(c);
+            }
+        }
         let mut chats: Vec<_> = self
             .chats
             .iter()
@@ -492,6 +510,15 @@ pub fn reset() {
     super::speech::cancel();
     HUB.with_borrow_mut(|h| *h = Hub::default())
 }
+pub fn forget(id: &str) {
+    HUB.with_borrow_mut(|h| {
+        h.picker = None;
+        h.chats.retain(|c| c.id != id || !c.pending.is_empty());
+        if !h.chats.iter().any(|c| c.id == h.active) {
+            h.active.clear();
+        }
+    })
+}
 pub fn resume(data: Value) {
     let Some(id) = data[1].as_str().filter(|s| !s.is_empty()) else {
         return;
@@ -503,6 +530,7 @@ pub fn resume(data: Value) {
                 model: Engine::configured(),
                 ..Default::default()
             };
+            c.handoff = data[3].as_str().unwrap_or("").into();
             if let Some(turns) = data[2].as_array() {
                 for turn in turns {
                     if let (Some(q), Some(a)) = (turn[0].as_str(), turn[1].as_str()) {
@@ -581,7 +609,7 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         }
                         h.serial += 1;
                         c.touched = h.serial;
-                        archive::record("ai", &c.id, &q, &a);
+                        archive::answer(&c.id, &q, &a, &c.handoff);
                         c.remember(q, a.clone());
                         c.answer = a;
                         c.revert_model();

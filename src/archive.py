@@ -29,6 +29,9 @@ def connect(root):
         edited TEXT, star INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS threads ON items(thread,stamp);
     """)
+    if "handoff" not in {r[1] for r in db.execute("PRAGMA table_info(items)")}:
+        with db:
+            db.execute("ALTER TABLE items ADD COLUMN handoff TEXT NOT NULL DEFAULT ''")
     return db
 
 
@@ -44,13 +47,13 @@ def purge(db, now):
 
 
 def insert(db, item, now):
-    kind, thread, original, result = item
+    kind, thread, original, result, *extra = item
     if kind not in ("stt", "ai", "failed") or not original:
         return
     with db:
         db.execute(
-            "INSERT INTO items(stamp,kind,thread,original,result) VALUES (?,?,?,?,?)",
-            (now, kind, thread, original, result),
+            "INSERT INTO items(stamp,kind,thread,original,result,handoff) VALUES (?,?,?,?,?,?)",
+            (now, kind, thread, original, result, extra[0] if extra else ""),
         )
 
 
@@ -103,7 +106,11 @@ def corrections(db, row):
 
 def plain(text):
     if not text.startswith("```a2ui"):
-        return text
+        import re
+
+        if "```" in text:
+            return text
+        return re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)
     try:
         values = []
         for line in text.splitlines()[1:-1]:
@@ -252,7 +259,7 @@ def window(db, spec):
         key = r["id"]
         if op == "resume":
             turns = db.execute(
-                "SELECT original,result FROM items WHERE kind='ai' AND thread=? ORDER BY id DESC LIMIT 10",
+                "SELECT original,result,handoff FROM items WHERE kind='ai' AND thread=? ORDER BY id DESC LIMIT 10",
                 (r["thread"],),
             ).fetchall()
             emit(
@@ -260,6 +267,7 @@ def window(db, spec):
                     "resume",
                     r["thread"],
                     [[t[0][:2000], plain(t[1])[:4000]] for t in reversed(turns)],
+                    turns[0][2] if turns else "",
                 ]
             )
             w.close()
@@ -277,6 +285,11 @@ def window(db, spec):
                 ):
                     return
                 db.execute("DELETE FROM items WHERE id=?", (key,))
+                if r["kind"] == "ai":
+                    db.execute(
+                        "UPDATE items SET handoff='' WHERE thread=?", (r["thread"],)
+                    )
+                    emit(["deleted", r["thread"]])
             if op == "save" and r["kind"] == "stt" and body.toPlainText().strip():
                 db.execute(
                     "UPDATE items SET edited=? WHERE id=?", (body.toPlainText(), key)
@@ -313,7 +326,21 @@ if __name__ == "__main__":
     db = connect(root)
     now = int(time.time())
     purge(db, now)
-    if sys.argv[1] == "window":
+    if sys.argv[1] == "recent":
+        for row in db.execute(
+            "SELECT * FROM items WHERE id IN (SELECT max(id) FROM items WHERE kind='ai' GROUP BY thread) ORDER BY stamp DESC,id DESC LIMIT 50"
+        ):
+            print(
+                json.dumps(
+                    [
+                        row["thread"],
+                        row["original"][:2000],
+                        plain(row["result"])[:4000],
+                        row["handoff"],
+                    ]
+                )
+            )
+    elif sys.argv[1] == "window":
         window(db, json.loads(sys.stdin.readline()))
     else:
         for line in sys.stdin:

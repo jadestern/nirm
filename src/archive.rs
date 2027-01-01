@@ -52,10 +52,27 @@ pub fn start() {
     });
 }
 pub fn record(kind: &str, id: &str, original: &str, result: &str) {
+    store(json!([kind, id, original, result]))
+}
+pub fn answer(id: &str, q: &str, a: &str, handoff: &str) {
+    store(json!(["ai", id, q, a, handoff]))
+}
+pub fn recent() -> Vec<Value> {
+    if WRITER.get().is_none() {
+        return vec![];
+    }
+    let Ok(output) = helper("recent").output() else {
+        return vec![];
+    };
+    output
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect()
+}
+fn store(item: Value) {
     if let Some(tx) = WRITER.get()
-        && tx
-            .try_send(Some(json!([kind, id, original, result])))
-            .is_err()
+        && tx.try_send(Some(item)).is_err()
     {
         notify("기록을 저장하지 못했습니다.")
     }
@@ -71,6 +88,11 @@ pub fn open(tx: async_channel::Sender<Event>, spec: Value) -> anyhow::Result<Chi
                 continue;
             };
             match data[0].as_str() {
+                Some("deleted") => {
+                    if let Some(id) = data[1].as_str() {
+                        let _ = tx.try_send(Event::Forget(id.into()));
+                    }
+                }
                 Some("resume") => {
                     let _ = tx.try_send(Event::Resume(data));
                 }
