@@ -1,7 +1,6 @@
 //! Speak only assistant-facing prose. Temporary synthesis files never enter history.
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
@@ -10,7 +9,7 @@ use std::{
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicU64 = AtomicU64::new(0);
-pub const GUIDE: &str = "화면 답변 끝에 별도 한 줄로 <nirm>{\"say\":\"소리 내어 읽을 한국어 핵심 한두 문장\",\"wait\":false}</nirm>를 붙인다. A2UI 코드 블록 밖에 쓴다. 사용자가 지금 답해야만 진행할 수 있는 직접 질문인 경우에만 wait를 true로 지정한다. 권유나 선택적인 제안, 승인 요청, 화면에서 인용한 질문은 false다. say에는 인증 정보, 코드, URL을 넣지 않는다.";
+pub const GUIDE: &str = "화면 답변 끝에 별도 한 줄로 <nirm>{\"say\":\"곁에서 돕는 비서처럼 부드러운 존댓말로 한두 문장\",\"wait\":false}</nirm>를 붙인다. A2UI 코드 블록 밖에 쓴다. say는 글을 낭독하지 말고 상대의 말에 자연스럽게 반응한다. 결론을 먼저 말하고 필요하면 살짝 쉬어서 다음 행동 하나만 짚는다. 매번 똑같은 인사나 추임새는 생략한다. 숫자와 단위는 한국어로 읽기 쉽게 풀어 쓴다. 사용자가 지금 답해야만 진행할 수 있는 직접 질문인 경우에만 wait를 true로 지정한다. 권유나 선택적인 제안, 승인 요청, 화면에서 인용한 질문은 false다. say에는 인증 정보, 코드, URL을 넣지 않는다.";
 pub fn cancel() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
     BUSY.store(0, Ordering::SeqCst);
@@ -75,21 +74,21 @@ fn run(cmd: &mut Command, epoch: u64) -> bool {
     }
 }
 fn play(s: &str, epoch: u64) -> Option<()> {
-    let plugin = std::env::var_os("NIRM_TTS_PLUGIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("../paper-read/plugins/tts/phonon"));
+    let mut cmd = if let Some(plugin) = std::env::var_os("NIRM_TTS_PLUGIN") {
+        let mut cmd = Command::new(plugin);
+        cmd.arg("reading");
+        cmd
+    } else {
+        let mut cmd = Command::new("target/speech-env/bin/python");
+        cmd.args(["-I", "-c", include_str!("synthesize.py")]);
+        cmd
+    };
     let dir = tempfile::tempdir().ok()?;
     let wav = dir.path().join("speech.wav");
     let path = dir.path().join("job.json");
-    let job = json!({"items":[{"voice":std::env::var("NIRM_VOICE").unwrap_or_else(|_|"Yerin".into()),"text":s,"wav":wav}]});
+    let job = json!({"items":[{"voice":std::env::var("NIRM_VOICE").unwrap_or_else(|_|"F3".into()),"text":s,"wav":wav}]});
     std::fs::write(&path, job.to_string()).ok()?;
-    if !run(
-        Command::new(plugin)
-            .env("LOCAL_TTS_PHONON_THREADS", "2")
-            .arg("reading")
-            .arg(path),
-        epoch,
-    ) {
+    if !run(cmd.arg(path), epoch) {
         return None;
     }
     if EPOCH.load(Ordering::Acquire) != epoch {

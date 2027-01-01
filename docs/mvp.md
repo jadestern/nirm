@@ -314,3 +314,5 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 `cargo test --release --locked ask::speech`로 TTS 요약과 A2UI 본문 분리, 잘못된 메타데이터의 자동 수음 차단을 확인한다. 실제 발화 시험에서는 오디오 재생 중 마이크 표시가 꺼지고 수음 시 재생이 정지하는지 확인한다.
 
 `ask::threads::tests::explicit_model_change_and_context`에서 모델 변경 명령과 인용, 일회 전환 뒤 복구, 최근 문답 전달을 외부 요청 없이 확인한다.
+
+Supertonic 3는 `target/speech-env/bin/python -I -c "$(cat src/ask/synthesize.py)" job.json`으로 별도 실행해 음성과 지연을 확인한다. 작업 파일은 `{"items":[{"voice":"F3","text":"안녕하세요.","wav":"test.wav"}]}` 형식이다. 음성 재생까지의 시간과 순수 합성 시간을 구분한다.
