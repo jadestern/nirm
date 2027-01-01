@@ -134,17 +134,18 @@ impl Tray for Icon {
         }
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let rgb = if !self.menu.ready || self.menu.finishing {
-            [0xf7, 0xc5, 0x50]
+        use crate::ink::{MINT, MUTED, WARNING};
+        let color = if !self.menu.ready || self.menu.finishing {
+            WARNING
         } else {
             match self.menu.mode {
-                None => [0x9c, 0xad, 0xc7],
-                Some(Mode::Ask) => [0x61, 0xb8, 0xff],
-                Some(Mode::Push) => [0x35, 0xe8, 0xa6],
-                Some(Mode::Live | Mode::Quick | Mode::Draft) => [0xcd, 0xa1, 0xff],
+                None => MUTED,
+                Some(Mode::Ask | Mode::Push) => MINT,
+                Some(Mode::Live | Mode::Quick | Mode::Draft) => 0xcda1ff,
             }
         };
-        vec![wave(rgb)]
+        let [_, r, g, b] = color.to_be_bytes();
+        vec![wave([r, g, b])]
     }
     fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         let _ = self.tx.try_send(Event::Toggle);
