@@ -65,6 +65,16 @@ def collect(response):
     return out.getvalue()
 
 
+def access_token():
+    token = subprocess.check_output(
+        ["gcloud", "auth", "application-default", "print-access-token", "--quiet"],
+        timeout=1.8,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    ).strip()
+    return token
+
+
 def vertex(text, config):
     if config.get("model", "gemini-3.8-flash-lite-tts") != "gemini-3.8-flash-lite-tts":
         raise ValueError("model")
@@ -81,12 +91,11 @@ def vertex(text, config):
         "Vindemiatrix",
     }:
         raise ValueError("voice")
-    token = subprocess.check_output(
-        ["gcloud", "auth", "application-default", "print-access-token", "--quiet"],
-        timeout=1.8,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    ).strip()
+    token = (
+        sys.stdin.readline().strip()
+        if os.getenv("NIRM_TTS_PIPE") == "1"
+        else access_token()
+    )
     if not token:
         raise ValueError("authentication")
     req = {
@@ -207,4 +216,7 @@ def synthesize(job):
 
 
 if __name__ == "__main__":
-    render(Path(sys.argv[1]))
+    if sys.argv[1] == "--prepare":
+        print(access_token())
+    else:
+        render(Path(sys.argv[1]))

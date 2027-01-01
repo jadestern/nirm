@@ -58,12 +58,7 @@ pub fn split(raw: &str) -> (String, String, bool) {
     (text.to_owned(), s, false)
 }
 fn run(cmd: &mut Command, epoch: u64) -> bool {
-    let Ok(mut p) = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
+    let Ok(mut p) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
         return false;
     };
     let start = Instant::now();
@@ -81,7 +76,41 @@ fn run(cmd: &mut Command, epoch: u64) -> bool {
     }
 }
 static COOLDOWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
+
+// The one-use token stays in an anonymous pipe, never in argv, logs or the job file.
+pub type Warmup = std::sync::mpsc::Receiver<std::process::ChildStdout>;
+pub fn prepare() -> Option<Warmup> {
+    if MUTED.load(Ordering::Acquire)
+        || std::env::var_os("NIRM_NO_TTS").is_some()
+        || std::env::var_os("NIRM_LOCAL_TTS").is_some()
+        || COOLDOWN
+            .lock()
+            .ok()?
+            .is_some_and(|t| t.elapsed().as_secs() < 90)
+    {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        if !std::path::Path::new("config/vertex-tts.local.json").is_file() {
+            return;
+        }
+        if let Ok(mut child) = Command::new("/usr/bin/python")
+            .args(["-I", "-c", include_str!("synthesize.py"), "--prepare"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(out) = child.stdout.take() {
+                let _ = tx.send(out);
+            }
+            let _ = child.wait();
+        }
+    });
+    Some(rx)
+}
+fn play(s: &str, epoch: u64, cloud: bool, warm: Option<Warmup>) -> Option<()> {
     let mut cmd = Command::new("/usr/bin/python");
     cmd.args(["-I", "-c", include_str!("synthesize.py")]);
     let dir = tempfile::tempdir().ok()?;
@@ -95,6 +124,10 @@ fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
             .is_none_or(|t| t.elapsed().as_secs() >= 90);
     let job = json!({"items":[{"voice":voice,"text":s,"wav":wav,"allow_cloud":allow}]});
     std::fs::write(&path, job.to_string()).ok()?;
+    cmd.stdin(Stdio::null()).env_remove("NIRM_TTS_PIPE");
+    if allow && let Some(pipe) = warm.and_then(|rx| rx.try_recv().ok()) {
+        cmd.stdin(pipe).env("NIRM_TTS_PIPE", "1");
+    }
     let produced = run(cmd.arg(&path), epoch);
     if path.with_extension("failed").is_file() {
         *COOLDOWN.lock().ok()? = Some(Instant::now())
@@ -118,12 +151,14 @@ fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
         return None;
     }
     run(
-        Command::new("paplay").arg(if ok { balanced } else { wav }),
+        Command::new("paplay")
+            .stdin(Stdio::null())
+            .arg(if ok { balanced } else { wav }),
         epoch,
     )
     .then_some(())
 }
-pub fn speak(s: String, cloud: bool) {
+pub fn speak(s: String, cloud: bool, warm: Option<Warmup>) {
     if s.trim().is_empty()
         || MUTED.load(Ordering::Acquire)
         || std::env::var_os("NIRM_NO_TTS").is_some()
@@ -133,7 +168,7 @@ pub fn speak(s: String, cloud: bool) {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     BUSY.store(epoch, Ordering::Release);
     thread::spawn(move || {
-        let _ = play(&s, epoch, cloud);
+        let _ = play(&s, epoch, cloud, warm);
         let _ = BUSY.compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Relaxed);
     });
 }

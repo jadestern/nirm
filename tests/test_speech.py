@@ -85,6 +85,35 @@ class Speech(unittest.TestCase):
                 local.assert_called_once()
                 self.assertTrue(job.with_suffix(".failed").exists())
 
+    def test_empty_prefetch_falls_back_without_reauth(self):
+        job, config = self.cloud_job()
+        with (
+            patch.object(speech, "CONFIG", config),
+            patch.dict(speech.os.environ, {"NIRM_LOCAL_TTS": "", "NIRM_TTS_PIPE": "1"}),
+            patch.object(speech.sys, "stdin", speech.io.StringIO("")),
+            patch.object(speech, "access_token") as auth,
+            patch.object(speech, "synthesize") as local,
+        ):
+            self.assertEqual(speech.render(job), "phonon")
+            local.assert_called_once()
+            auth.assert_not_called()
+
+    def test_prefetch_reuses_only_one_pipe(self):
+        with (
+            patch.dict(speech.os.environ, {"NIRM_TTS_PIPE": "1"}),
+            patch.object(speech.sys, "stdin", speech.io.StringIO("example\n")),
+            patch.object(speech, "access_token") as auth,
+            patch.object(speech.http.client, "HTTPSConnection") as conn,
+        ):
+            conn.return_value.getresponse.return_value.status = 401
+            with self.assertRaises(ValueError):
+                speech.vertex("내용", {"project": "testing"})
+            auth.assert_not_called()
+            self.assertEqual(
+                conn.return_value.request.call_args.args[3]["Authorization"],
+                "Bearer example",
+            )
+
     def test_status(self):
         for status in [401, 403, 429, 500, 503]:
             with (

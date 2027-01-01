@@ -118,7 +118,9 @@ def stream(key):
         if not nodes:
             return
         pipe = Gst.parse_launch(
-            f"pipewiresrc path={nodes[0]} ! glupload ! glcolorconvert ! gldownload ! videoconvert ! video/x-raw,format=RGB ! appsink name=out max-buffers=1 drop=true sync=false"
+            f"pipewiresrc path={nodes[0]} ! "
+            "glupload ! glcolorconvert ! gldownload ! videoconvert ! video/x-raw,format=RGB ! "
+            "appsink name=out max-buffers=1 drop=true sync=false async=false enable-last-sample=false"
         )
         sink = pipe.get_by_name("out")
         pipe.set_state(Gst.State.PLAYING)
@@ -138,6 +140,11 @@ def stream(key):
                 ):
                     return
                 continue
+            if last is None:
+                # A newly connected node may deliver its cached pre-connection
+                # buffer first. Keep a lone static frame, prefer a newer one.
+                time.sleep(0.15)
+                sample = sink.emit("try-pull-sample", 0) or sample
             info = sample.get_caps().get_structure(0)
             w, h = info.get_value("width"), info.get_value("height")
             buf = sample.get_buffer()
@@ -152,6 +159,7 @@ def stream(key):
                 buf.get_size() // h,
                 1,
             )
+            del buf, sample
             sig = signature(im)
             if changed(last, sig) and active() == key:
                 last = sig
@@ -162,7 +170,10 @@ def stream(key):
                 sent += 1
                 if not sys.stdin.readline():
                     return
-            time.sleep(1.5)
+            else:
+                # Bound processing on animated windows. After an acknowledgement
+                # consume the most recent queued frame immediately.
+                time.sleep(0.08)
     finally:
         if pipe is not None:
             pipe.set_state(Gst.State.NULL)
