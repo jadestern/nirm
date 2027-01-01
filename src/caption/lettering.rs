@@ -6,10 +6,19 @@ use gpui::{prelude::*, *};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const WIDTH: f32 = ink::WIDTH - 2. * (ink::INSET + 1.);
-pub const MAX_ROWS: usize = 8;
+pub const WIDE: f32 = 768.;
+pub const CHROME: f32 = ink::HEADER + ink::FOOTER + 42.;
+fn row_limit(height: f32) -> usize {
+    (((height - CHROME) / ink::LIVE.line).floor() as usize).clamp(2, MAX_ROWS)
+}
+fn panel_width(text: &str, previous: f32, available: f32) -> f32 {
+    // Keep the wider layout until this utterance clears to avoid reflow on corrections.
+    let wide = !text.is_empty() && (previous > ink::WIDTH || text.chars().nth(72).is_some());
+    (if wide { WIDE } else { ink::WIDTH }).min(available)
+}
+pub const MAX_ROWS: usize = 12;
 const SIZE: f32 = ink::LIVE.size;
-const TAIL: usize = 256;
+const TAIL: usize = 512;
 
 fn tail(s: &str) -> &str {
     s.grapheme_indices(true)
@@ -81,6 +90,8 @@ pub struct Lettering {
     text: String,
     split: usize,
     rows: usize,
+    width: f32,
+    limit: usize,
     clipped: bool,
     letters: Vec<Letter>,
     until: Option<Instant>,
@@ -93,6 +104,12 @@ fn delay(index: usize, count: usize) -> Duration {
 }
 
 impl Lettering {
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+    fn content_width(&self) -> f32 {
+        (self.width - 2. * (ink::INSET + 1.)).max(1.)
+    }
     pub fn extra_height(&self) -> f32 {
         ink::LIVE.line * self.rows.saturating_sub(2) as f32
     }
@@ -106,9 +123,15 @@ impl Lettering {
     pub fn update(&mut self, text: &str, stable: usize, reduced: bool, now: Instant, win: &Window) {
         let visible = tail(text);
         let split = stable.saturating_sub(text.len() - visible.len());
-        if visible == self.text && self.split == split {
+        let view = win.viewport_size();
+        let width = panel_width(visible, self.width, (f32::from(view.width) - 24.).max(1.));
+        let limit = row_limit(view.height.into());
+        if visible == self.text && self.split == split && self.width == width && self.limit == limit
+        {
             return;
         }
+        self.width = width;
+        self.limit = limit;
         if visible.is_empty() {
             self.text.clear();
             self.rows = 0;
@@ -133,7 +156,7 @@ impl Lettering {
             visible.to_owned().into(),
             px(SIZE),
             &[run],
-            Some(px(WIDTH)),
+            Some(px(self.content_width())),
             None,
         ) else {
             return;
@@ -142,7 +165,7 @@ impl Lettering {
             return;
         }
         let total: usize = lines.iter().map(|l| 1 + l.wrap_boundaries().len()).sum();
-        let limit = if text.contains('\n') { MAX_ROWS } else { 2 };
+
         self.rows = total.min(limit);
         self.clipped = total > limit || visible.len() != text.len();
         let starts: Vec<_> = visible.grapheme_indices(true).map(|(i, _)| i).collect();
@@ -256,7 +279,7 @@ impl Lettering {
         let mut glyphs = vec![];
         let mut group = div()
             .relative()
-            .w(px(WIDTH))
+            .w(px(self.content_width()))
             .h(px(2. * ink::LIVE.line + self.extra_height()))
             .flex_shrink_0()
             .overflow_hidden();
@@ -311,6 +334,18 @@ impl Lettering {
 #[cfg(test)]
 mod tests {
     use super::{Duration, TAIL, delay, matching, tail};
+    #[test]
+    fn paragraph_and_list_share_screen_limit() {
+        use super::*;
+        assert_eq!(row_limit(CHROME + ink::LIVE.line * 7.), 7);
+        assert_eq!(row_limit(1000.), MAX_ROWS);
+        assert_eq!(row_limit(0.), 2);
+        let paragraph = "한".repeat(90);
+        assert_eq!(panel_width(&paragraph, ink::WIDTH, WIDE), WIDE);
+        assert_eq!(panel_width("정정", WIDE, WIDE), WIDE);
+        assert_eq!(panel_width("", WIDE, WIDE), ink::WIDTH);
+        assert_eq!(panel_width(&paragraph, WIDE, 430.), 430.);
+    }
     #[test]
     fn keep_clusters_and_unchanged_suffix() {
         assert_eq!(matching("월요일", "화요일"), vec![None, Some(1), Some(2)]);

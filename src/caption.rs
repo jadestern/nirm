@@ -59,6 +59,7 @@ pub struct Caption {
     resized: Instant,
     meter: ink::Meter,
     height: ink::Extent,
+    width: ink::Extent,
     origin: f32,
     reduced: bool,
 }
@@ -67,14 +68,16 @@ impl Caption {
         self.departure.begin(self.reduced, win, cx);
     }
     pub fn open(cx: &mut App, push: bool) -> Task<anyhow::Result<WindowHandle<Self>>> {
+        let screen = cx
+            .primary_display()
+            .map(|d| d.bounds().size)
+            .unwrap_or(size(px(1024.), px(768.)));
+        let max_height = lettering::CHROME + ink::LIVE.line * lettering::MAX_ROWS as f32;
         let bounds = Bounds::centered(
             None,
             size(
-                px(ink::WIDTH + 24.),
-                px(ink::HEADER
-                    + ink::FOOTER
-                    + 42.
-                    + ink::LIVE.line * if push { lettering::MAX_ROWS as f32 } else { 2. }),
+                screen.width.min(px(lettering::WIDE + 24.)),
+                (screen.height * 0.60).floor().min(px(max_height)),
             ),
             cx,
         );
@@ -113,6 +116,7 @@ impl Caption {
                     resized: now,
                     meter: Default::default(),
                     height: ink::Extent::new(0.),
+                    width: ink::Extent::new(ink::WIDTH),
                     origin: 0.,
                     reduced: ink::reduced(),
                 })
@@ -187,6 +191,12 @@ impl Render for Caption {
         let extra = self
             .height
             .target(self.lettering.extra_height(), now, self.reduced);
+        let target = if self.lettering.width() > 0. {
+            self.lettering.width()
+        } else {
+            ink::WIDTH
+        };
+        let expanded = self.width.target(target, now, self.reduced);
         let working = matches!(self.stage, Stage::Process | Stage::Finish);
         if !self.reduced
             && (self.departure.active()
@@ -196,6 +206,7 @@ impl Render for Caption {
                 || self.resized.elapsed().as_secs_f32() < 0.36
                 || self.lettering.active(now)
                 || self.meter.moving()
+                || self.width.moving(now)
                 || self.height.moving(now))
         {
             win.request_animation_frame();
@@ -214,7 +225,7 @@ impl Render for Caption {
         };
         let blocked = self.stage == Stage::Blocked;
         let compact = if blocked { 350. } else { 200. };
-        let width = compact + (ink::WIDTH - compact) * f;
+        let width = compact + (expanded - compact) * f;
         let icon = if working {
             ink::pulse(age, self.reduced)
         } else if blocked || closing || self.stage == Stage::Done {
@@ -256,7 +267,7 @@ impl Render for Caption {
                     div()
                         .absolute()
                         .top(px(ink::HEADER))
-                        .left(px((width - lettering::WIDTH) * 0.5 - 1.))
+                        .left(px(ink::INSET))
                         .opacity(alpha)
                         .child(self.lettering.view(now)),
                 )
