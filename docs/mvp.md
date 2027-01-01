@@ -304,3 +304,5 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 아직 내용이나 도구 활동이 없는 대기 상태에서는 장식용 파형을 그린다. A2UI 블록이 들어오기 시작하면 세 칸을 순차적으로 띄운다. 실제 답변이 도착하면 대기 효과를 즉시 끝내며, fframes에서 생성한 GLIDE와 BLOOM 곡선으로 위치와 밝기를 보간한다. 자식별 시차는 최대 228ms다. 체크를 바꾸면 해당 칸만 반응한다. 동작 줄이기에서는 고정된 프레임을 사용한다. 서버에 추가 요청을 보내지 않는다.
 
 조사 재시작은 `cargo test --release --locked restart`로 받침·경계·강조·원문·분할 인식을 확인한다. `STT_NO_USAGE=1 cargo test --release --locked press_latency_sample -- --ignored --nocapture`는 가짜 입력 콜백까지의 p50, p95, p99를 ns로 출력한다.
+
+`cargo test --locked --release ask::activity`에서 셸 래퍼, 명령 연결, 인증 인수, 알 수 없는 프로그램의 표시 제한을 검사한다.

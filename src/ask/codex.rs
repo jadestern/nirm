@@ -235,16 +235,7 @@ impl Stream {
         }
         let (label, detail) = match item["type"].as_str()? {
             "webSearch" => web_detail(item),
-            "commandExecution" => (
-                "터미널 실행",
-                match item["commandActions"][0]["type"].as_str() {
-                    Some("read") => "파일 읽기",
-                    Some("listFiles") => "파일 목록 확인",
-                    Some("search") => "내용 검색",
-                    _ => "",
-                }
-                .to_owned(),
-            ),
+            "commandExecution" => super::activity::describe(item),
             "fileChange" => ("파일 변경", String::new()),
             "mcpToolCall" | "dynamicToolCall" => {
                 ("연결 도구 사용", short(item["tool"].as_str().unwrap_or("")))

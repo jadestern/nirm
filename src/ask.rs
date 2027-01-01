@@ -1,5 +1,6 @@
 //! A tap opens a local question preview. No text is sent by the dictation path.
 mod a2ui;
+mod activity;
 mod agent;
 mod codex;
 mod inline;
@@ -154,7 +155,7 @@ impl Panel {
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
-        self.previous = if self.phase == Phase::Answer && self.scroll.max_offset().y > px(1.) {
+        self.previous = if self.phase == Phase::Answer {
             Some(reading::Previous::take(self))
         } else {
             None
@@ -230,12 +231,27 @@ impl Panel {
         if self.phase != Phase::Preview || self.question.trim().is_empty() {
             return;
         }
-        if let Some(last) = self.previous.take()
-            && let Some(dir) = reading::direction(&self.question)
-        {
-            last.restore(self, dir);
-            cx.notify();
-            return;
+        if let Some(last) = self.previous.take() {
+            let cmd = self
+                .question
+                .trim_end_matches(['.', '!', '?'])
+                .replace(' ', "");
+            if matches!(
+                cmd.as_str(),
+                "작업내역보여줘" | "활동내역보여줘" | "답변으로돌아가"
+            ) {
+                last.restore(self, 0.);
+                self.progress.expanded = cmd != "답변으로돌아가";
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                self.measure = true;
+                cx.notify();
+                return;
+            }
+            if let Some(dir) = reading::direction(&self.question) {
+                last.restore(self, dir);
+                cx.notify();
+                return;
+            }
         }
         self.phase = Phase::Working;
         self.updated = Instant::now();
