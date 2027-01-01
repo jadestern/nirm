@@ -26,6 +26,7 @@ pub(super) enum Update {
 
 pub(super) struct Sink {
     tx: async_channel::Sender<Update>,
+    pub image: Option<String>,
     pub steer: mpsc::Receiver<(String, String)>,
     closed: Arc<AtomicBool>,
 }
@@ -64,7 +65,7 @@ impl Sink {
 
 pub(super) struct Session {
     pub name: &'static str,
-    requests: mpsc::Sender<String>,
+    requests: mpsc::Sender<(String, Option<String>)>,
     pub steer: mpsc::Sender<(String, String)>,
     closed: Arc<AtomicBool>,
 }
@@ -77,7 +78,7 @@ impl Drop for Session {
 
 impl Session {
     pub fn open(mut agent: impl Agent) -> (Self, async_channel::Receiver<Update>) {
-        let (requests, rx) = mpsc::channel::<String>();
+        let (requests, rx) = mpsc::channel::<(String, Option<String>)>();
         let (tx, updates) = async_channel::bounded(32);
         let (steer, steering) = mpsc::channel();
         let session = Self {
@@ -86,13 +87,15 @@ impl Session {
             requests,
             closed: Arc::default(),
         };
-        let sink = Sink {
+        let mut sink = Sink {
+            image: None,
             steer: steering,
             tx,
             closed: session.closed.clone(),
         };
         thread::spawn(move || {
-            for question in rx {
+            for (question, image) in rx {
+                sink.image = image;
                 if sink.check().is_err() {
                     break;
                 }
@@ -100,6 +103,7 @@ impl Session {
                     let _ = sink.tx.send_blocking(Update::Failed);
                     break;
                 };
+                sink.image = None;
                 if sink.tx.send_blocking(Update::Answer(text)).is_err() {
                     break;
                 }
@@ -108,7 +112,10 @@ impl Session {
         (session, updates)
     }
     pub fn send(&self, question: String) -> bool {
-        self.requests.send(question).is_ok()
+        self.requests.send((question, None)).is_ok()
+    }
+    pub fn frame(&self, question: String, image: String) -> bool {
+        self.requests.send((question, Some(image))).is_ok()
     }
 }
 

@@ -322,3 +322,5 @@ Phonon은 `/usr/bin/python -I -c "$(cat src/ask/synthesize.py)" job.json`으로 
 Codex 방향 변경은 요청에 expectedTurnId가 포함되는지, 다른 턴으로 변경된 경우 이전 지시가 전달되지 않는지 확인한다.
 
 격리된 XDG_STATE_HOME에 테스트 기록을 넣고 `recent` 읽기에서 대화별로 가장 최근 기록 한 건씩 반환되는지 확인한다. UI가 열릴 때 기존 AI 창이 버튼을 가리지 않아야 한다.
+
+`/usr/bin/python tests/test_guide.py`로 민감 창, 식별 불가 창, 작은 변화, 큰 변화를 구분한다. 실제 창 전환 검증은 개인정보가 없는 창에서만 수행한다. 창 ID 변경, 권한 실패, 닫기, 제한 시간에 전체 화면 대체나 추가 전송이 없어야 한다.

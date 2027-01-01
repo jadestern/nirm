@@ -170,11 +170,16 @@ impl Server {
         }
     }
     fn ask(&mut self, question: &str, sink: &Sink) -> Result<String> {
-        let started = self.rpc(
-            "turn/start",
-            json!({"threadId":self.thread_id,"input":[{"type":"text","text":question}]}),
-            sink,
-        )?;
+        let mut input = vec![json!({"type":"text","text":question})];
+        if let Some(image) = &sink.image {
+            input.push(json!({"type":"image","url":format!("data:image/jpeg;base64,{image}")}));
+        }
+        let mut params = json!({"threadId":self.thread_id,"input":input});
+        if sink.image.is_some() {
+            params["sandboxPolicy"] = json!({"type":"readOnly","networkAccess":false});
+            params["approvalPolicy"] = json!("never");
+        }
+        let started = self.rpc("turn/start", params, sink)?;
         let id = started["turn"]["id"].as_str().context("turn")?.to_owned();
         self.turn = Some(id.clone());
         sink.turn(id.clone())?;
@@ -351,6 +356,11 @@ fn answer_text(item: &V) -> Option<&str> {
 
 fn approval(msg: &V, sink: &Sink) -> Result<V> {
     let p = &msg["params"];
+    if sink.image.is_some() {
+        return Ok(
+            json!({"id":msg["id"],"error":{"code":-32600,"message":"No tool approvals during screen guidance"}}),
+        );
+    }
     let reason = p["reason"].as_str().unwrap_or("");
     let result = match msg["method"].as_str() {
         Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval") => {

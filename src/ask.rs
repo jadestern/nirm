@@ -9,6 +9,7 @@ mod motion;
 mod progress;
 mod provider;
 mod reading;
+mod screen;
 pub(crate) mod speech;
 mod threads;
 use agent::Update;
@@ -146,6 +147,8 @@ impl Panel {
             h.listen = false;
             h.picker = None;
             h.garden = Default::default();
+            h.guide = None;
+            h.target = None;
         });
         self.bound = None;
         self.clock = None;
@@ -303,6 +306,11 @@ impl Panel {
                 self.apply(Update::Answer(msg), cx);
                 return;
             }
+            Route::Guide => {
+                self.bound = Some(HUB.with_borrow(|h| h.active.clone()));
+                self.apply(Update::Answer("선택한 창을 확인하고 있어요.".into()), cx);
+                return;
+            }
             Route::Show => {}
             Route::Pass | Route::Send(_) => {
                 if let Route::Send(q) = route {
@@ -442,7 +450,12 @@ impl Render for Panel {
         } else {
             ""
         };
-        let title = format!("니름 AI   ·   {status}{suffix}");
+        let guide = HUB.with_borrow(|h| h.guide.as_ref().map(|g| g.label.clone()));
+        let title = if let Some(label) = &guide {
+            format!("화면 안내 · {label}")
+        } else {
+            format!("니름 AI   ·   {status}{suffix}")
+        };
         let working = self.phase == Phase::Working;
         let frame = Instant::now();
         let now = self.departure.freeze(frame);
@@ -468,7 +481,9 @@ impl Render for Panel {
         let busy = working || self.phase == Phase::Finishing;
         let view = win.viewport_size();
         let answer = matches!(self.phase, Phase::Answer | Phase::Failed | Phase::Approval);
-        let target_width = if !answer {
+        let target_width = if guide.is_some() {
+            460.
+        } else if !answer {
             ink::WIDTH
         } else if self.progress.expanded {
             760.
@@ -486,7 +501,9 @@ impl Render for Panel {
             .min(view.width.into());
         let cap = (f32::from(view.height) - ink::TRAVEL).max(1.);
         let measured = reading::content_height(&self.scroll);
-        let desired = if answer || !self.prompt.is_empty() {
+        let desired = if guide.is_some() {
+            (measured + ink::HEADER + ink::FOOTER + 18.).clamp(150., 232.)
+        } else if answer || !self.prompt.is_empty() {
             (measured + ink::HEADER + ink::FOOTER + 22.).max(204.)
         } else if busy {
             (measured + 124.).clamp(240., 420.)
