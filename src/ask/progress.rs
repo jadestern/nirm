@@ -28,6 +28,7 @@ pub(super) enum Event {
     },
 }
 
+#[derive(Clone)]
 pub(super) struct Step {
     id: String,
     pub label: &'static str,
@@ -38,7 +39,7 @@ pub(super) struct Step {
     pub at: Duration,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Progress {
     start: Option<Instant>,
     elapsed: Option<Duration>,

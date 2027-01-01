@@ -306,3 +306,7 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 조사 재시작은 `cargo test --release --locked restart`로 받침·경계·강조·원문·분할 인식을 확인한다. `STT_NO_USAGE=1 cargo test --release --locked press_latency_sample -- --ignored --nocapture`는 가짜 입력 콜백까지의 p50, p95, p99를 ns로 출력한다.
 
 `cargo test --locked --release ask::activity`에서 셸 래퍼, 명령 연결, 인증 인수, 알 수 없는 프로그램의 표시 제한을 검사한다.
+
+### 대화 격리 및 보관 검증
+- `cargo test --locked --release ask::threads`로 현재 대화 선택, 번호 고정, 승인 만료와 재사용 방지, 순차·병렬 작업과 컨텍스트 경계를 확인한다.
+- `QT_QPA_PLATFORM=offscreen /usr/bin/python tests/test_archive.py`로 임시 디렉터리의 보관 기간, 접근 모드, 수정과 등록 기준, 탭을 확인한다.

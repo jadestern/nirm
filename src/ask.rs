@@ -7,7 +7,8 @@ mod inline;
 mod motion;
 mod progress;
 mod reading;
-use agent::{Session, Update};
+mod threads;
+use agent::Update;
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
     prelude::*,
@@ -18,6 +19,8 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+use threads::{HUB, Route};
+pub use threads::{poll, reset, resume};
 
 use crate::{
     curves::*,
@@ -56,7 +59,7 @@ pub struct Panel {
     inline: Option<inline::Inline>,
     surface: Option<a2ui::Surface>,
     answer: String,
-    session: Option<Session>,
+    bound: Option<String>,
     progress: Progress,
     clock: Option<Task<()>>,
     approval: Option<mpsc::Sender<bool>>,
@@ -116,7 +119,7 @@ impl Panel {
                         inline: None,
                         surface: None,
                         answer: String::new(),
-                        session: None,
+                        bound: None,
                         progress: Progress::default(),
                         clock: None,
                         approval: None,
@@ -133,7 +136,7 @@ impl Panel {
         if self.closing() {
             return;
         }
-        self.session = None;
+        self.bound = None;
         self.clock = None;
         self.approval = None;
         win.blur(cx);
@@ -155,6 +158,8 @@ impl Panel {
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
+        self.bound = None;
+        self.approval = None;
         self.previous = if self.phase == Phase::Answer {
             Some(reading::Previous::take(self))
         } else {
@@ -217,7 +222,7 @@ impl Panel {
                 self.submit(cx);
                 true
             }
-            Phase::Working | Phase::Finishing | Phase::Approval => true,
+            Phase::Finishing => true,
             _ => {
                 self.listen(cx);
                 false
@@ -231,7 +236,9 @@ impl Panel {
         if self.phase != Phase::Preview || self.question.trim().is_empty() {
             return;
         }
-        if let Some(last) = self.previous.take() {
+        if let Some(last) = self.previous.take()
+            && !HUB.with_borrow(|h| h.picker.is_some())
+        {
             let cmd = self
                 .question
                 .trim_end_matches(['.', '!', '?'])
@@ -253,37 +260,58 @@ impl Panel {
                 return;
             }
         }
-        self.phase = Phase::Working;
-        self.updated = Instant::now();
-        cx.notify();
-        self.progress.begin();
-        self.scroll.set_offset(point(px(0.), px(0.)));
-        self.clock = Some(cx.spawn(async move |this, cx| {
-            loop {
-                async_io::Timer::after(Duration::from_secs(1)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
+        let route = HUB.with_borrow_mut(|h| h.route(&self.question));
+        match route {
+            Route::Message(msg) => {
+                self.apply(Update::Answer(msg), cx);
+                return;
+            }
+            Route::Show => {}
+            Route::Pass | Route::Send(_) => {
+                if let Route::Send(q) = route {
+                    self.question = q;
+                }
+                if !HUB.with_borrow_mut(|h| {
+                    h.touch();
+                    h.current().submit(self.question.clone())
+                }) {
+                    self.apply(Update::Failed, cx);
+                    return;
                 }
             }
-        }));
-        if self.session.is_none() {
-            let (session, rx) = Session::open(codex::Codex::default());
-            self.session = Some(session);
-            cx.spawn(async move |this, cx| {
-                while let Ok(update) = rx.recv().await {
-                    if this
-                        .update(cx, |panel, cx| panel.apply(update, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
+        }
+        self.bound = Some(HUB.with_borrow(|h| h.active.clone()));
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.refresh(cx);
+    }
+    pub fn tracking(&self) -> bool {
+        self.bound.is_some() && !self.closing()
+    }
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.tracking() {
+            return;
+        }
+        HUB.with_borrow_mut(|h| {
+            if self.bound.as_ref() != Some(&h.active) {
+                return;
+            }
+            let c = h.current();
+            self.question = c.question.clone();
+            self.progress = c.progress.clone();
+            self.approval = None;
+            if let Some((_, message, tx, _)) = &c.waiting {
+                self.apply(Update::Approval(message.clone(), tx.clone()), cx);
+            } else if c.pending.is_empty() {
+                self.apply(Update::Answer(c.answer.clone()), cx);
+            } else {
+                self.phase = Phase::Working;
+                self.updated = Instant::now();
+                if c.pending.len() > 1 {
+                    self.progress.note = format!("추가 요청 {}건 대기 중", c.pending.len() - 1);
                 }
-            })
-            .detach();
-        }
-        if !self.session.as_ref().unwrap().send(self.question.clone()) {
-            self.apply(Update::Failed, cx);
-        }
+                cx.notify();
+            }
+        });
     }
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
@@ -292,6 +320,7 @@ impl Panel {
         }
         self.updated = Instant::now();
         match update {
+            Update::Usage(..) => {}
             Update::Progress(event) => {
                 let first = self.progress.preview.is_empty();
                 self.progress.apply(event);
@@ -321,7 +350,7 @@ impl Panel {
                 self.progress.finish();
             }
             Update::Failed => {
-                self.session = None;
+                self.bound = None;
                 self.clock = None;
                 self.progress.finish();
                 self.phase = Phase::Failed;
@@ -336,19 +365,28 @@ impl Panel {
         if self.closing() {
             return;
         }
-        if let Some(reply) = self.approval.take() {
+        if self.approval.take().is_some() {
             self.inline = None;
             self.surface = None;
             self.answer.clear();
             self.phase = Phase::Working;
-            let _ = reply.send(accept);
+            HUB.with_borrow_mut(|h| {
+                if self.bound.as_ref() == Some(&h.active) {
+                    h.current().decide(accept)
+                }
+            });
             cx.notify();
         }
     }
 }
 impl Render for Panel {
     fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.session.as_ref().map_or("Codex", |s| s.name);
+        let name = HUB.with_borrow(|h| {
+            h.chats
+                .iter()
+                .find(|c| c.id == h.active)
+                .map_or("Codex", threads::Chat::name)
+        });
         let (status, hint) = match self.phase {
             Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
             Phase::Finishing => ("질문 정리 중", "마지막 문장을 확인하고 있어요"),
@@ -654,9 +692,9 @@ impl Render for Panel {
         if working {
             footer = footer.child(div().text_color(rgb(MUTED)).child(
                 if self.progress.count == 0 {
-                    "닫으면 중단을 요청합니다".to_owned()
+                    "닫아도 계속 진행합니다".to_owned()
                 } else {
-                    format!("활동 {}건  ·  닫으면 중단 요청", self.progress.count)
+                    format!("활동 {}건  ·  닫아도 계속 진행", self.progress.count)
                 },
             ));
         }

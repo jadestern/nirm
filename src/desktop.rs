@@ -109,6 +109,8 @@ pub struct Menu {
     pub mode: Option<Mode>,
     pub ready: bool,
     pub review: bool,
+    pub jobs: usize,
+    pub approvals: usize,
     pub count: usize,
     pub policy: Policy,
     pub formatting: crate::formatting::Options,
@@ -125,7 +127,10 @@ impl Tray for Icon {
         "nirm".into()
     }
     fn title(&self) -> String {
-        self.menu.state.clone()
+        format!(
+            "{} · 작업 {} · 승인 {}",
+            self.menu.state, self.menu.jobs, self.menu.approvals
+        )
     }
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
@@ -139,6 +144,8 @@ impl Tray for Icon {
             WARNING
         } else {
             match self.menu.mode {
+                None if self.menu.approvals > 0 => WARNING,
+                None if self.menu.jobs > 0 => MINT,
                 None => MUTED,
                 Some(Mode::Ask | Mode::Push) => MINT,
                 Some(Mode::Live | Mode::Quick | Mode::Draft) => 0xcda1ff,
@@ -190,6 +197,11 @@ impl Tray for Icon {
             .into()
         };
         vec![
+            item(
+                "히스토리…",
+                free && std::env::var_os("NIRM_NO_HISTORY").is_none(),
+                Event::Archive(serde_json::json!({})),
+            ),
             item(
                 &format!("최근 받아쓰기 검토 ({}/10)", m.count),
                 free && m.count > 0,

@@ -163,6 +163,14 @@ impl Server {
             }
             let method = msg["method"].as_str().unwrap_or_default();
             if p["turnId"] == id {
+                if method == "thread/tokenUsage/updated"
+                    && let (Some(used), Some(limit)) = (
+                        p["tokenUsage"]["last"]["totalTokens"].as_u64(),
+                        p["tokenUsage"]["modelContextWindow"].as_u64(),
+                    )
+                {
+                    sink.usage(used, limit);
+                }
                 if let Some(event) = stream.event(method, p) {
                     sink.progress(event)?;
                 }

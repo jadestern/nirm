@@ -1,4 +1,4 @@
-//! One lazy agent session per panel. The audio worker never sees an agent.
+//! One lazy agent session per conversation. The audio worker never sees an agent.
 use anyhow::{Result, ensure};
 use std::{
     sync::{
@@ -20,6 +20,7 @@ pub(super) enum Update {
     Approval(String, mpsc::Sender<bool>),
     Answer(String),
     Failed,
+    Usage(u64, u64),
 }
 
 pub(super) struct Sink {
@@ -31,6 +32,9 @@ impl Sink {
     pub fn check(&self) -> Result<()> {
         ensure!(!self.closed.load(Ordering::Acquire), "panel closed");
         Ok(())
+    }
+    pub fn usage(&self, used: u64, limit: u64) {
+        let _ = self.tx.try_send(Update::Usage(used, limit));
     }
     pub fn progress(&self, event: super::progress::Event) -> Result<()> {
         self.check()?;

@@ -15,6 +15,8 @@ pub enum Event {
     Toggle,
     Stop,
     Review,
+    Archive(V),
+    Resume(V),
     Clear,
     Draft,
     Quick,
@@ -96,6 +98,8 @@ struct Voice {
     serial: u64,
     transcript: Option<Transcript>,
     history: History,
+    archive: Option<std::process::Child>,
+    tx: async_channel::Sender<Event>,
     sheet: Option<Sheet>,
     caption: Option<WindowHandle<Caption>>,
     panel: Option<WindowHandle<crate::ask::Panel>>,
@@ -277,6 +281,12 @@ impl Voice {
     fn deliver(&mut self, cx: &mut AsyncApp, s: String) {
         let t = self.transcript.as_mut().unwrap();
         let sent = t.deliver(s, |ctx, text| desktop::commit(&self.bus, ctx, text));
+        if t.mode == Mode::Live
+            && !t.blocked
+            && let (Some(raw), Some(result)) = (t.lines.last(), sent.as_ref())
+        {
+            crate::archive::record("stt", "", raw, result);
+        }
         if matches!(t.mode, Mode::Push | Mode::Ask) && !self.menu.finishing && t.order.complete() {
             let preview = t.preview_text("");
             let stage = if t.blocked {
@@ -363,6 +373,7 @@ impl Voice {
             if let Some(at) = self.released.take() {
                 usage::release(at.elapsed())
             }
+            crate::archive::record("stt", "", &t.lines.join(" "), &result);
             self.display(cx, Stage::Done, Some(&result));
             self.confirmation = self.caption.take().map(|h| (h, Instant::now()));
         }
@@ -556,6 +567,11 @@ impl Voice {
             }
             Event::Exit | Event::Stop => {
                 self.listen = false;
+                if let Some(mut child) = self.archive.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                crate::ask::reset();
                 // Lock and shutdown must clear sensitive pixels immediately.
                 if let Some(h) = self.panel.take() {
                     let _ = h.update(cx, |_, w, _| w.remove_window());
@@ -639,6 +655,23 @@ impl Voice {
                 }
             },
             Event::Term if free => self.open(cx, String::new(), false, false, true).await,
+            Event::Archive(spec) if free => {
+                if self
+                    .archive
+                    .as_mut()
+                    .is_none_or(|child| child.try_wait().ok().flatten().is_some())
+                {
+                    match crate::archive::open(self.tx.clone(), spec) {
+                        Ok(child) => self.archive = Some(child),
+                        Err(_) => notify("히스토리를 열 수 없습니다."),
+                    }
+                }
+            }
+            Event::Resume(data) if free => {
+                self.close_panel(cx);
+                crate::ask::resume(data);
+                notify("대화를 선택했습니다. 오른쪽 Ctrl로 이어서 질문하세요.");
+            }
             Event::Review if free => {
                 self.history.expire();
                 let items = &self.history.0;
@@ -653,6 +686,21 @@ impl Voice {
                 }
             }
             Event::Tick => {
+                let visible = self
+                    .panel
+                    .is_some_and(|h| h.read_with(cx, |p, _| p.tracking()).unwrap_or(false));
+                let state = crate::ask::poll(visible, free);
+                self.menu.jobs = state.running;
+                self.menu.approvals = state.approvals;
+                if let Some(spec) = state.history {
+                    let _ = self.tx.try_send(Event::Archive(spec));
+                }
+                if state.changed
+                    && let Some(h) = self.panel
+                {
+                    let _ = h.update(cx, |p, _, cx| p.refresh(cx));
+                }
+
                 if self
                     .panel
                     .is_some_and(|p| p.read_with(cx, |p, _| p.expired()).unwrap_or(true))
@@ -725,6 +773,7 @@ pub fn run(listen: bool) -> Result<()> {
     let status = Status::default();
     let bus = desktop::connect(tx.clone(), status.clone())?;
     usage::start();
+    crate::archive::start();
     crate::hotkey::listen(tx.clone());
     let menu = Menu {
         policy: usage::policy(),
@@ -761,6 +810,7 @@ pub fn run(listen: bool) -> Result<()> {
         let _ = sender.try_send(Event::Lost);
         let _ = worker.wait();
     });
+    let events = tx.clone();
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_millis(150));
@@ -779,6 +829,8 @@ pub fn run(listen: bool) -> Result<()> {
         serial: 0,
         transcript: None,
         history: History::default(),
+        archive: None,
+        tx: events,
         sheet: None,
         caption: None,
         panel: None,
