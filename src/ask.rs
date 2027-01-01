@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use threads::{HUB, Route};
-pub use threads::{forget, poll, reset, resume};
+pub use threads::{forget, poll, prepare_question, reset, resume};
 
 use crate::{
     curves::*,
@@ -143,6 +143,7 @@ impl Panel {
             return;
         }
         speech::cancel();
+        threads::discard_standby();
         HUB.with_borrow_mut(|h| {
             h.recent = None;
             h.listen = false;

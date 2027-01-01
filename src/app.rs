@@ -226,6 +226,7 @@ impl Voice {
                 }
             }
         }
+        crate::ask::prepare_question();
         self.transcript.as_mut().unwrap().switch_to_question();
         self.menu.mode = Some(Mode::Ask);
     }

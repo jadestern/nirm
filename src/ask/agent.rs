@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(super) trait Agent: Send + 'static {
+    fn prepare(&mut self, _sink: &Sink) {}
     fn name(&self) -> &'static str;
     fn ask(&mut self, question: &str, sink: &Sink) -> Result<String>;
 }
@@ -96,6 +97,7 @@ impl Session {
             closed: session.closed.clone(),
         };
         thread::spawn(move || {
+            agent.prepare(&sink);
             for (question, image) in rx {
                 sink.image = image;
                 if sink.check().is_err() {

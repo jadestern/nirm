@@ -15,6 +15,62 @@ use std::{
 };
 
 thread_local! {pub(super) static HUB:RefCell<Hub>=RefCell::default();}
+type Connection = (Session, async_channel::Receiver<Update>);
+
+// A single unused session with no transcript, image or conversation history.
+// Consume it exactly once, in the same profile. Never pool a used thread.
+struct Standby {
+    screen: bool,
+    since: Instant,
+    connection: Connection,
+}
+thread_local! {static STANDBY:RefCell<Option<Standby>>=const {RefCell::new(None)};}
+fn open_codex(screen: bool) -> Connection {
+    Session::open(if screen {
+        Codex::screen()
+    } else {
+        Codex::default()
+    })
+}
+fn warm(screen: bool) {
+    STANDBY.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|s| !s.matches(screen)) {
+            *slot = Some(Standby {
+                screen,
+                since: Instant::now(),
+                connection: open_codex(screen),
+            });
+        }
+    });
+}
+impl Standby {
+    fn expired(&self) -> bool {
+        self.since.elapsed() >= Duration::from_secs(45)
+    }
+    fn matches(&self, screen: bool) -> bool {
+        self.screen == screen && !self.expired()
+    }
+}
+fn acquire(screen: bool) -> Connection {
+    STANDBY
+        .with_borrow_mut(Option::take)
+        .filter(|s| s.matches(screen))
+        .map_or_else(|| open_codex(screen), |s| s.connection)
+}
+pub fn prepare_question() {
+    HUB.with_borrow_mut(|h| {
+        if h.target.is_some() || h.picker.is_some() {
+            return;
+        }
+        let c = h.current();
+        if c.model == Engine::Codex && (c.session.is_none() || c.viewing) {
+            warm(false);
+        }
+    });
+}
+pub(super) fn discard_standby() {
+    STANDBY.with_borrow_mut(|s| *s = None);
+}
 #[derive(Default)]
 pub(super) struct Hub {
     pub active: String,
@@ -47,7 +103,7 @@ pub(super) struct Chat {
     handoff: String,
     pub waiting: Option<(u64, String, Sender<bool>, Instant)>,
     pub pending: VecDeque<String>,
-    session: Option<(Session, async_channel::Receiver<Update>)>,
+    session: Option<Connection>,
     context: VecDeque<(String, String)>,
     usage: Option<(u64, u64)>,
     model: Engine,
@@ -177,9 +233,7 @@ impl Chat {
         let prompt = self.prompt(&format!(
             "목표는 {goal}. 최신 화면에서 다음 행동 한 가지만 안내해 주세요."
         ));
-        let (session, _) = self
-            .session
-            .get_or_insert_with(|| Session::open(Codex::default()));
+        let (session, _) = self.session.get_or_insert_with(|| acquire(true));
         if !session.frame(prompt, image) {
             return false;
         }
@@ -195,7 +249,7 @@ impl Chat {
         super::speech::prepare();
         let prompt = self.prompt(q);
         let (session, _) = self.session.get_or_insert_with(|| match self.model {
-            Engine::Codex => Session::open(Codex::default()),
+            Engine::Codex => acquire(false),
             Engine::Claude => Session::open(Claude),
         });
         if !session.send(prompt) {
@@ -388,6 +442,13 @@ impl Hub {
                 return Route::Message("공유 대상을 다시 선택해 주세요.".into());
             };
             if let Ok(guide) = t.begin() {
+                // A fresh grant must not reuse an earlier window's image thread.
+                let c = self.current();
+                if c.viewing && c.pending.is_empty() {
+                    c.viewing = false;
+                    c.session = None;
+                    c.usage = None;
+                }
                 super::speech::prepare();
                 self.guide = Some(guide);
                 return Route::Guide;
@@ -413,6 +474,7 @@ impl Hub {
                 "{} 창을 최대 2분 동안 6장까지 Codex로 보냅니다. 민감한 정보를 숨긴 뒤 ‘화면 공유 승인’이라고 말하세요. 닫으면 종료됩니다.",
                 t.label
             );
+            warm(true);
             self.target = Some(t);
             return Route::Message(s);
         }
@@ -624,6 +686,7 @@ impl Chat {
     }
 }
 pub fn reset() {
+    discard_standby();
     super::speech::cancel();
     HUB.with_borrow_mut(|h| *h = Hub::default())
 }
@@ -671,6 +734,11 @@ pub struct Status {
     pub history: Option<Value>,
 }
 pub fn poll(visible: bool, idle: bool) -> Status {
+    STANDBY.with_borrow_mut(|s| {
+        if s.as_ref().is_some_and(Standby::expired) {
+            *s = None;
+        }
+    });
     HUB.with_borrow_mut(|h| {
         let mut status = Status {
             running: 0,
@@ -936,6 +1004,48 @@ mod tests {
         fn ask(&mut self, q: &str, _: &super::super::agent::Sink) -> anyhow::Result<String> {
             Ok(format!("답 {q}"))
         }
+    }
+    #[test]
+    fn standby_is_isolated_and_consumed_once() {
+        reset();
+        let mut ready = Standby {
+            screen: false,
+            since: Instant::now(),
+            connection: Session::open(Echo),
+        };
+        assert!(ready.matches(false));
+        assert!(!ready.matches(true));
+        ready.since -= Duration::from_secs(46);
+        assert!(ready.expired());
+        assert!(!ready.matches(false));
+        ready.since = Instant::now();
+        STANDBY.with_borrow_mut(|s| *s = Some(ready));
+        let (session, rx) = acquire(false);
+        assert_eq!(session.name, "echo");
+        assert!(rx.try_recv().is_err());
+        STANDBY.with_borrow(|s| assert!(s.is_none()));
+        assert!(session.send("확인".into()));
+        assert!(matches!(rx.recv_blocking(),Ok(Update::Answer(s)) if s=="답 확인"));
+        reset();
+    }
+    #[test]
+    fn standby_does_not_replace_restored_context() {
+        reset();
+        STANDBY.with_borrow_mut(|s| {
+            *s = Some(Standby {
+                screen: false,
+                since: Instant::now(),
+                connection: Session::open(Echo),
+            })
+        });
+        let mut chat = Chat::default();
+        chat.remember("과거 질문".into(), "기존 답".into());
+        assert!(chat.dispatch("후속"));
+        let (_, rx) = chat.session.as_ref().unwrap();
+        assert!(
+            matches!(rx.recv_blocking(),Ok(Update::Answer(s)) if s.contains("기존 답") && s.ends_with("후속"))
+        );
+        reset();
     }
     #[test]
     fn parallel_chats_and_ordered_turns() {
