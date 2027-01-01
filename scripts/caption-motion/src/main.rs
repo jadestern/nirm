@@ -56,6 +56,19 @@ fn main() {
     );
     if std::env::args().nth(1).as_deref() == Some("--rust") {
         track(
+            "BLOOM",
+            timeline!(
+                at 0. => 0.45, animate 0. => 1., Easing::Spring { mass: 1., stiffness: 315., damping: 26. }
+            ),
+        );
+        track(
+            "GLIDE",
+            timeline!(
+                at 0. => 0.7, animate 0. => 1., Easing::CubicBezier(0.42, 0., 0.58, 1.),
+                at 0.7 => 1.4, animate 1. => 0., Easing::CubicBezier(0.42, 0., 0.58, 1.)
+            ),
+        );
+        track(
             "LEAVE",
             timeline!(
                 at 0. => 0.2, animate 0. => 1., Easing::CubicBezier(0.35, 0., 0.65, 1.)

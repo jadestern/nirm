@@ -3,6 +3,7 @@ mod a2ui;
 mod agent;
 mod codex;
 mod inline;
+mod motion;
 mod progress;
 mod reading;
 use agent::{Session, Update};
@@ -43,6 +44,7 @@ pub struct Panel {
     previous: Option<reading::Previous>,
     reduced: bool,
     shown: Phase,
+    composing: Option<Instant>,
     changed: Instant,
     focus: FocusHandle,
     phase: Phase,
@@ -104,6 +106,7 @@ impl Panel {
                         previous: None,
                         reduced: ink::reduced(),
                         shown: Phase::Listening,
+                        composing: None,
                         changed: Instant::now(),
                         draft: String::new(),
                         bullets: None,
@@ -361,6 +364,12 @@ impl Render for Panel {
             self.changed = now;
         }
         let age = now.duration_since(self.changed).as_secs_f32();
+        let composing = working && a2ui::pending(&self.progress.preview);
+        if composing {
+            self.composing.get_or_insert(now);
+        } else {
+            self.composing = None;
+        }
         let busy = working || self.phase == Phase::Finishing;
         let view = win.viewport_size();
         let answer = matches!(self.phase, Phase::Answer | Phase::Failed | Phase::Approval);
@@ -410,7 +419,8 @@ impl Render for Panel {
             || (!self.reduced
                 && (self.closing()
                     || busy
-                    || age < 0.3
+                    || age < 0.78
+                    || self.surface.as_ref().is_some_and(|s| s.animating(now))
                     || self.height.moving(now)
                     || self.width.moving(now)
                     || self.meter.moving()))
@@ -502,6 +512,11 @@ impl Render for Panel {
                         .px_2()
                         .py_1()
                         .rounded(px(7.))
+                        .opacity(if self.reduced || !working {
+                            1.
+                        } else {
+                            0.35 + 0.65 * ink::sample(REVEAL, age)
+                        })
                         .bg(rgb(if step.done { ink::ACTION } else { ink::EDGE }))
                         .text_color(rgb(color))
                         .type_style(ink::LABEL)
@@ -529,8 +544,21 @@ impl Render for Panel {
             }
             body = body.child(list);
         }
-        let visible: &str = if writing && a2ui::pending(&self.progress.preview) {
-            "카드를 구성하고 있어요…"
+        let visible: &str = if composing
+            || (working
+                && !writing
+                && self.progress.note.is_empty()
+                && self.progress.steps.is_empty())
+        {
+            let t = self.composing.map_or(age, |start| {
+                now.saturating_duration_since(start).as_secs_f32()
+            });
+            body = body.child(
+                div()
+                    .mt_2()
+                    .child(motion::composing(t, self.reduced, composing)),
+            );
+            ""
         } else if writing {
             &self.progress.preview
         } else {
@@ -545,7 +573,7 @@ impl Render for Panel {
                     .border_color(rgb(ink::EDGE))
                     .child(match &self.surface {
                         Some(surface) if !surface.raw && self.phase == Phase::Answer => {
-                            surface.view("root", cx)
+                            surface.view("root", if self.reduced { 1. } else { age }, cx)
                         }
                         None if self.phase == Phase::Answer && self.inline.is_some() => {
                             self.inline.as_ref().unwrap().view("plain")

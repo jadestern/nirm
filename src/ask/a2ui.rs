@@ -4,6 +4,7 @@ use crate::ink::{self, Ink};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 const CATALOG: &str = "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json";
 pub(super) const GUIDE: &str = r#"매 답변마다 질문의 의도와 앞선 대화에 맞춰 표시 형식을 직접 선택한다. 사용자가 형식을 말할 필요가 없다. 형식을 묻지 않는다.
@@ -21,6 +22,7 @@ A2UI는 아래 예시처럼 답변 전체를 하나의 a2ui 코드 블록으로 
 pub(super) struct Surface {
     nodes: HashMap<String, Value>,
     inline: HashMap<String, Inline>,
+    changed: Option<(String, Instant)>,
     pub raw: bool,
 }
 
@@ -69,6 +71,7 @@ impl Surface {
         let mut ui = Self {
             nodes,
             inline: HashMap::new(),
+            changed: None,
             raw: false,
         };
         let mut seen = HashSet::new();
@@ -144,14 +147,20 @@ impl Surface {
             ink::WIDTH
         }
     }
+    pub fn animating(&self, now: Instant) -> bool {
+        self.changed
+            .as_ref()
+            .is_some_and(|(_, at)| now.saturating_duration_since(*at).as_secs_f32() < 0.46)
+    }
     fn toggle(&mut self, id: &str) {
         if let Some(n) = self.nodes.get_mut(id)
             && let Some(value) = n["value"].as_bool()
         {
+            self.changed = Some((id.into(), Instant::now()));
             n["value"] = Value::Bool(!value)
         }
     }
-    pub fn view(&self, id: &str, cx: &mut Context<Panel>) -> AnyElement {
+    pub fn view(&self, id: &str, age: f32, cx: &mut Context<Panel>) -> AnyElement {
         let node = &self.nodes[id];
         let base = div().min_w_0().flex_shrink_0();
         match node["component"].as_str().unwrap() {
@@ -159,9 +168,10 @@ impl Surface {
                 let row =
                     node["component"] == "Row" && node["children"].as_array().unwrap().len() <= 3;
                 let mut group = base.flex().gap(px(ink::GAP)).when(!row, |d| d.flex_col());
-                for key in node["children"].as_array().unwrap() {
-                    let item = self.view(key.as_str().unwrap(), cx);
-                    group = group.child(
+                for (index, key) in node["children"].as_array().unwrap().iter().enumerate() {
+                    let at = age - (index.min(6) as f32) * 0.038;
+                    let item = self.view(key.as_str().unwrap(), age, cx);
+                    group = group.child(super::motion::reveal(
                         div()
                             .min_w_0()
                             .when(row, |d| {
@@ -172,7 +182,8 @@ impl Surface {
                                     .py(px(7.))
                             })
                             .child(item),
-                    );
+                        at,
+                    ));
                 }
                 group.into_any_element()
             }
@@ -180,12 +191,21 @@ impl Surface {
                 .rounded(px(12.))
                 .p(px(12.))
                 .bg(rgb(ink::ACTION))
-                .child(self.view(node["child"].as_str().unwrap(), cx))
+                .child(self.view(node["child"].as_str().unwrap(), age, cx))
                 .into_any_element(),
             "Divider" => base.h(px(1.)).bg(rgb(ink::EDGE)).into_any_element(),
             "CheckBox" => {
                 let key = id.to_owned();
                 let done = node["value"] == true;
+                let pulse = self
+                    .changed
+                    .as_ref()
+                    .filter(|(key, _)| key == id)
+                    .map_or(1., |(_, at)| {
+                        ink::sample(crate::curves::BLOOM, at.elapsed().as_secs_f32())
+                    });
+                let box_size = 14. + 4. * pulse;
+
                 base.id(SharedString::from(format!("check-{id}")))
                     .flex()
                     .items_center()
@@ -199,7 +219,8 @@ impl Surface {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(18.))
+                            .size(px(box_size))
+                            .mx(px((18. - box_size) * 0.5))
                             .rounded(px(5.))
                             .border_1()
                             .border_color(rgb(if done { ink::MINT } else { ink::MUTED }))
@@ -222,6 +243,9 @@ impl Surface {
                             && let Some(surface) = panel.surface.as_mut()
                         {
                             surface.toggle(&key);
+                            if panel.reduced {
+                                surface.changed = None;
+                            }
                             cx.notify();
                         }
                     }))
