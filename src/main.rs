@@ -1,4 +1,5 @@
 mod app;
+mod ask;
 mod caption;
 mod curves;
 mod dashboard;

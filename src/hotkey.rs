@@ -15,6 +15,7 @@ use zbus::{
 };
 
 const RIGHT_CTRL: usize = 97;
+const TAP: Duration = Duration::from_millis(200);
 const KEY: u16 = 1;
 const DROPPED: u16 = 3;
 const EVIOCSMASK: libc::c_ulong = libc::_IOW::<libc::input_mask>(b'E' as u32, 0x93);
@@ -41,6 +42,13 @@ fn open(path: &PathBuf) -> io::Result<File> {
         .open(path)?;
     mask(&f, KEY as u32, RIGHT_CTRL)?;
     mask(&f, 0, KEY as usize)?;
+    // Measure the gesture at the device, before logind checks and UI scheduling.
+    let clock = libc::CLOCK_MONOTONIC;
+    let set_clock = libc::_IOW::<libc::c_int>(b'E' as u32, 0xa0);
+    // SAFETY: EVIOCSCLOCKID reads a single clock id on this descriptor only.
+    if unsafe { libc::ioctl(f.as_raw_fd(), set_clock, &clock) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(f)
 }
 
@@ -152,18 +160,22 @@ impl Session {
 }
 
 #[derive(Default)]
-struct Press(Option<usize>);
+struct Press(Option<(usize, Duration)>);
 impl Press {
-    fn update(&mut self, id: usize, value: i32, allowed: bool) -> Option<Event> {
+    fn update(&mut self, id: usize, value: i32, allowed: bool, at: Duration) -> Option<Event> {
         match (self.0, value, allowed) {
             (None, 1, true) => {
-                self.0 = Some(id);
+                self.0 = Some((id, at));
                 Some(Event::Press)
             }
-            (Some(owner), _, false) if owner == id => self.cancel(),
-            (Some(owner), 0, true) if owner == id => {
+            (Some((owner, _)), _, false) if owner == id => self.cancel(),
+            (Some((owner, start)), 0, true) if owner == id => {
                 self.0 = None;
-                Some(Event::Release)
+                Some(match at.checked_sub(start) {
+                    Some(d) if d < TAP => Event::Tap,
+                    Some(_) => Event::Release,
+                    None => Event::AbortPress,
+                })
             }
             _ => None,
         }
@@ -240,12 +252,17 @@ fn monitor(
             }
             let (down, chord) = state(&devices[i])?;
             let allowed = !chord && down == (e.value == 1) && session.unlocked();
-            if let Some(event) = held.update(i, e.value, allowed) {
+            if let Some(event) = held.update(
+                i,
+                e.value,
+                allowed,
+                Duration::new(e.time.tv_sec as u64, e.time.tv_usec as u32 * 1000),
+            ) {
                 let _ = tx.try_send(event);
             }
         }
     }
-    if let Some(i) = held.0 {
+    if let Some((i, _)) = held.0 {
         let (down, chord) = state(&devices[i])?;
         // A release may arrive between poll returning and the state query.
         // Let a queued release win. If the edge was lost, only abort.
@@ -263,24 +280,74 @@ fn monitor(
 mod tests {
     use super::*;
     #[test]
+    fn immediate_down_and_exact_tap_boundary() {
+        let mut key = Press::default();
+        let start = Duration::from_secs(17);
+        for (ms, tap) in [
+            (35, true),
+            (199, true),
+            (200, false),
+            (201, false),
+            (8000, false),
+        ] {
+            assert!(matches!(key.update(0, 1, true, start), Some(Event::Press)));
+            assert!(
+                key.update(0, 2, true, start + Duration::from_millis(20))
+                    .is_none()
+            );
+            let e = key.update(0, 0, true, start + Duration::from_millis(ms));
+            assert!(matches!(
+                (tap, e),
+                (true, Some(Event::Tap)) | (false, Some(Event::Release))
+            ));
+            assert!(key.update(0, 0, true, start).is_none());
+        }
+        key.update(0, 1, true, start);
+        assert!(matches!(
+            key.update(0, 0, true, TAP),
+            Some(Event::AbortPress)
+        ));
+    }
+    #[test]
+    fn a_short_chord_is_not_a_tap() {
+        let mut key = Press::default();
+        let start = Duration::from_millis(50);
+        key.update(3, 1, true, start);
+        assert!(key.update(4, 0, true, start).is_none());
+        assert!(matches!(
+            key.update(3, 0, false, start + Duration::from_millis(60)),
+            Some(Event::AbortPress)
+        ));
+        assert!(
+            key.update(3, 0, true, start + Duration::from_millis(61))
+                .is_none()
+        );
+    }
+    #[test]
     fn one_release_per_press() {
         let mut key = Press::default();
-        assert!(key.update(0, 0, true).is_none());
-        assert!(matches!(key.update(0, 1, true), Some(Event::Press)));
-        assert!(key.update(0, 2, true).is_none());
-        assert!(key.update(1, 0, true).is_none());
-        assert!(matches!(key.update(0, 0, true), Some(Event::Release)));
-        assert!(key.update(0, 0, true).is_none());
+        assert!(key.update(0, 0, true, TAP).is_none());
+        assert!(matches!(
+            key.update(0, 1, true, Duration::ZERO),
+            Some(Event::Press)
+        ));
+        assert!(key.update(0, 2, true, Duration::ZERO).is_none());
+        assert!(key.update(1, 0, true, TAP).is_none());
+        assert!(matches!(key.update(0, 0, true, TAP), Some(Event::Release)));
+        assert!(key.update(0, 0, true, TAP).is_none());
     }
     #[test]
     fn chord_lock_and_disconnect_abort() {
         let mut key = Press::default();
-        assert!(key.update(0, 1, false).is_none());
-        key.update(0, 1, true);
-        assert!(matches!(key.update(0, 0, false), Some(Event::AbortPress)));
-        key.update(0, 1, true);
+        assert!(key.update(0, 1, false, Duration::ZERO).is_none());
+        key.update(0, 1, true, Duration::ZERO);
+        assert!(matches!(
+            key.update(0, 0, false, TAP),
+            Some(Event::AbortPress)
+        ));
+        key.update(0, 1, true, Duration::ZERO);
         assert!(matches!(key.cancel(), Some(Event::AbortPress)));
-        assert!(key.update(0, 0, true).is_none());
+        assert!(key.update(0, 0, true, TAP).is_none());
     }
     #[test]
     #[ignore = "requires an active logind session and readable keyboard"]

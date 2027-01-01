@@ -1,6 +1,7 @@
 #[derive(PartialEq, Clone, Copy)]
 pub enum Mode {
     Push,
+    Ask,
     Live,
     Draft,
     Quick,
@@ -9,6 +10,7 @@ pub enum Mode {
 pub enum Event {
     Press,
     Release,
+    Tap,
     AbortPress,
     Toggle,
     Stop,
@@ -93,6 +95,7 @@ struct Voice {
     history: History,
     sheet: Option<Sheet>,
     caption: Option<WindowHandle<Caption>>,
+    panel: Option<WindowHandle<crate::ask::Panel>>,
     confirmation: Option<(WindowHandle<Caption>, Instant)>,
     began: Option<Instant>,
     fade: Option<Instant>,
@@ -116,6 +119,7 @@ impl Voice {
             match self.menu.mode {
                 None => "마이크 꺼짐 · 클릭해서 받아쓰기 시작",
                 Some(_) if self.began.is_none() => "연결 중",
+                Some(Mode::Ask) => "니름 질문 듣는 중",
                 Some(Mode::Push) => "오른쪽 Ctrl을 떼면 정리 후 입력",
                 Some(Mode::Live) => "실시간 받아쓰기 중 · 클릭해서 완료",
                 Some(Mode::Quick) => "듣는 중 · 클릭해서 중지",
@@ -143,6 +147,7 @@ impl Voice {
             desktop::focus(&self.bus)
         };
         usage::hit(match mode {
+            Mode::Ask => unreachable!("a question starts as a press"),
             Mode::Push => Key::Push,
             Mode::Live => Key::Live,
             Mode::Draft => Key::Draft,
@@ -172,7 +177,47 @@ impl Voice {
         )?;
         Ok(())
     }
+    fn close_panel(&mut self, cx: &mut AsyncApp) {
+        if let Some(h) = self.panel.take() {
+            let _ = h.update(cx, |_, w, _| w.remove_window());
+        }
+    }
+    async fn tap(&mut self, cx: &mut AsyncApp) {
+        // The same live stream is already recording. Never restart it or send its
+        // contents through the input method when the key was only tapped.
+        if let Some(h) = self.caption.take() {
+            let _ = h.update(cx, |_, w, _| w.remove_window());
+        }
+        if let Some(h) = self.panel {
+            match h.update(cx, |panel, _, cx| panel.tap(cx)) {
+                Ok(true) => {
+                    self.cancel(cx);
+                    return;
+                }
+                Ok(false) => {}
+                Err(_) => self.panel = None,
+            }
+        }
+        if self.panel.is_none() {
+            match cx.update(crate::ask::Panel::open).await {
+                Ok(h) => self.panel = Some(h),
+                Err(_) => {
+                    self.cancel(cx);
+                    notify("니름 질문 패널을 열 수 없습니다.");
+                    return;
+                }
+            }
+        }
+        self.transcript.as_mut().unwrap().switch_to_question();
+        self.menu.mode = Some(Mode::Ask);
+    }
     fn display(&mut self, cx: &mut AsyncApp, stage: Stage, t: Option<&str>) {
+        if self.menu.mode == Some(Mode::Ask) {
+            if let (Some(panel), Some(s)) = (self.panel, t) {
+                let _ = panel.update(cx, |v, _, cx| v.update_text(s.into(), false, cx));
+            }
+            return;
+        }
         if let Some(h) = &self.caption {
             self.fade = (stage == Stage::Done).then(Instant::now);
             let _ = h.update(cx, |v, _, cx| v.set(stage, t, cx));
@@ -185,6 +230,9 @@ impl Voice {
     }
     fn cancel(&mut self, cx: &mut AsyncApp) {
         self.dismiss_confirmation(cx);
+        if self.menu.mode == Some(Mode::Ask) {
+            self.close_panel(cx);
+        }
         if self.menu.mode.is_some() {
             if self.menu.mode != Some(Mode::Quick) {
                 usage::hit(Key::Cancel);
@@ -219,7 +267,7 @@ impl Voice {
     fn deliver(&mut self, cx: &mut AsyncApp, s: String) {
         let t = self.transcript.as_mut().unwrap();
         let sent = t.deliver(s, |ctx, text| desktop::commit(&self.bus, ctx, text));
-        if t.mode == Mode::Push && !self.menu.finishing && t.order.complete() {
+        if matches!(t.mode, Mode::Push | Mode::Ask) && !self.menu.finishing && t.order.complete() {
             let preview = t.preview_text("");
             let stage = if t.blocked {
                 Stage::Blocked
@@ -276,6 +324,19 @@ impl Voice {
             }
         }
         let mut t = self.transcript.take().unwrap();
+        if t.mode == Mode::Ask {
+            self.idle(cx);
+            if missing || t.blocked || t.lines.is_empty() {
+                self.close_panel(cx);
+                if missing || t.blocked {
+                    notify("질문을 인식하지 못해 전송하지 않았습니다.")
+                }
+            } else if let Some(h) = self.panel {
+                let question = text::spell(&text::polish(&t.lines.join(" ")), &t.rules);
+                let _ = h.update(cx, |p, _, cx| p.update_text(question, true, cx));
+            }
+            return;
+        }
         if !missing
             && let Some(result) = t.commit_press(|ctx, text| desktop::commit(&self.bus, ctx, text))
         {
@@ -376,7 +437,14 @@ impl Voice {
                 }
             }
             "settled" => {
-                if let Some(raw) = t.settle(n, v["frames"].as_u64().unwrap_or(0)) {
+                if t.mode == Mode::Ask
+                    && n > 0
+                    && n == t.order.spoken
+                    && n == t.order.ended
+                    && v["frames"] == 47
+                {
+                    self.finish(cx)?;
+                } else if let Some(raw) = t.settle(n, v["frames"].as_u64().unwrap_or(0)) {
                     self.deliver(cx, raw)
                 }
             }
@@ -451,6 +519,7 @@ impl Voice {
             }
             Event::Exit | Event::Stop => {
                 self.listen = false;
+                self.close_panel(cx);
                 self.cancel(cx);
                 self.clear_recent();
                 if let Some(s) = self.sheet.take() {
@@ -462,6 +531,10 @@ impl Voice {
             }
             Event::Worker(v) => self.event(v, cx).await?,
             Event::Press if free && self.menu.ready => self.start(Mode::Push)?,
+            Event::Tap if self.menu.mode == Some(Mode::Push) && !self.menu.finishing => {
+                self.tap(cx).await
+            }
+            Event::Tap if self.menu.mode == Some(Mode::Ask) => self.finish(cx)?,
             Event::Release if self.menu.mode == Some(Mode::Push) && !self.menu.finishing => {
                 self.released = Some(Instant::now());
                 self.finish(cx)?
@@ -529,6 +602,30 @@ impl Voice {
                 }
             }
             Event::Tick => {
+                if self
+                    .panel
+                    .is_some_and(|p| p.read_with(cx, |p, _| p.expired()).unwrap_or(true))
+                {
+                    self.close_panel(cx);
+                    if self.menu.mode == Some(Mode::Ask) {
+                        self.cancel(cx);
+                    }
+                }
+                if self.menu.mode == Some(Mode::Ask)
+                    && !self.menu.finishing
+                    && let Some(start) = self.began
+                {
+                    if start.elapsed().as_secs() >= 8
+                        && self
+                            .transcript
+                            .as_ref()
+                            .is_some_and(|t| t.order.spoken == 0)
+                    {
+                        self.cancel(cx);
+                    } else if start.elapsed().as_secs() >= 45 {
+                        self.finish(cx)?;
+                    }
+                }
                 self.menu.policy = usage::policy();
                 if self.menu.policy.hidden.contains(&Key::FastToggle) && free {
                     self.menu.fast = false;
@@ -634,6 +731,7 @@ pub fn run(listen: bool) -> Result<()> {
         history: History::default(),
         sheet: None,
         caption: None,
+        panel: None,
         confirmation: None,
         began: None,
         fade: None,

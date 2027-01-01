@@ -99,6 +99,11 @@ impl Transcript {
             blocked: false,
         }
     }
+    pub fn switch_to_question(&mut self) {
+        self.mode = Mode::Ask;
+        self.context.clear();
+        self.snippets = Default::default();
+    }
     pub fn settle(&mut self, n: u64, frames: u64) -> Option<String> {
         if n == 0 || n != self.order.spoken || n != self.order.ended || !matches!(frames, 23 | 47) {
             return None;
@@ -146,7 +151,7 @@ impl Transcript {
         }
     }
     pub fn preview_text(&self, tail: &str) -> String {
-        if self.mode != Mode::Push || self.lines.is_empty() {
+        if !matches!(self.mode, Mode::Push | Mode::Ask) || self.lines.is_empty() {
             return tail.into();
         }
         let mut preview = self.lines.join(" ");
@@ -206,11 +211,7 @@ impl Transcript {
         raw: String,
         commit: impl FnOnce(&str, &str) -> bool,
     ) -> Option<String> {
-        if self.mode == Mode::Push {
-            self.lines.push(raw);
-            return None;
-        }
-        if self.mode == Mode::Draft {
+        if matches!(self.mode, Mode::Push | Mode::Ask | Mode::Draft) {
             self.lines.push(raw);
             return None;
         }
@@ -277,6 +278,28 @@ mod tests {
     use serde_json::json;
     fn live() -> Transcript {
         Transcript::new(Mode::Live, "focus".into(), false, vec![])
+    }
+    #[test]
+    fn tap_discards_target_and_never_commits_or_expands() {
+        let mut t = Transcript::new(Mode::Push, "original".into(), false, vec![]);
+        t.snippets.entries.push(crate::snippets::Snippet {
+            trigger: "테스트".into(),
+            body: "개인 내용".into(),
+        });
+        t.switch_to_question();
+        assert!(t.context.is_empty());
+        assert!(t.snippets.entries.is_empty());
+        for part in ["테스트", "질문"] {
+            assert!(
+                t.deliver(part.to_owned(), |_, _| panic!("question reached Fcitx"))
+                    .is_none()
+            );
+        }
+        assert_eq!(t.preview_text("입니다"), "테스트 질문 입니다");
+        assert!(
+            t.commit_press(|_, _| panic!("question committed"))
+                .is_none()
+        );
     }
     #[test]
     fn press_waits_for_release_and_polishes_across_pauses() {
