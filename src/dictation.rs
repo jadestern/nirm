@@ -664,3 +664,63 @@ mod preview_tests {
         assert_eq!(t.preview_text("리뷰 양식"), "리뷰 양식");
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "release timing, run alone with STT_NO_USAGE=1"]
+fn press_latency_sample() {
+    use std::{hint::black_box, time::Instant};
+    let mut t = Transcript::new(Mode::Push, "focus".into(), false, vec![]);
+    t.formatting.raw = false;
+    t.snippets.entries.clear();
+    for s in [
+        "오늘 오후 회의를 세 시로 변경해 줘.",
+        "선택적일 필요 없고 그냥 계속 비서 비서가 얘기하는 것처럼 얘기하면 될 것 같아요",
+        "음, 이거 이거 회의는 월요일 아니 화요일로 잡아줘.",
+        "할 일 첫째 로그인 수정 둘째 테스트 작성 셋째 배포 확인",
+    ] {
+        t.lines = vec![s.into()];
+        let mut samples = vec![];
+        for i in 0..10200 {
+            let start = Instant::now();
+            let result = t
+                .commit_press(|_, v| {
+                    black_box(v);
+                    true
+                })
+                .unwrap();
+            let ns = start.elapsed().as_nanos();
+            black_box(result);
+            if i >= 200 {
+                samples.push(ns);
+            }
+        }
+        samples.sort_unstable();
+        println!(
+            "press_ns {} {} {}",
+            samples[5000], samples[9500], samples[9900]
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restart_preview_matches_commit() {
+    for raw in [false, true] {
+        let mut t = Transcript::new(Mode::Push, "focus".into(), false, vec![]);
+        t.formatting.raw = raw;
+        t.snippets.entries.clear();
+        t.lines.push("그냥 비서".into());
+        let preview = t.preview_text("비서가 얘기해 줘");
+        assert_eq!(
+            preview,
+            if raw {
+                "그냥 비서 비서가 얘기해 줘"
+            } else {
+                "그냥 비서가 얘기해 줘"
+            }
+        );
+        t.lines.push("비서가 얘기해 줘".into());
+        assert_eq!(t.commit_press(|_, s| s == preview), Some(preview));
+    }
+}

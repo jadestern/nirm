@@ -226,6 +226,9 @@ pub fn join(a: &str, b: &str) -> String {
     format!("{prefix} {b}")
 }
 pub fn restate(t: &str) -> String {
+    if !t.contains("아니") && !t.contains("정정") {
+        return t.to_owned();
+    }
     let mut s = t.to_string();
     for re in [
         re!(
@@ -256,11 +259,64 @@ pub fn restate(t: &str) -> String {
     }
     s
 }
+// A bare Korean noun immediately restarted with a matching case marker.
+// Never discard a whole arbitrary repeated word, or cross punctuation.
+fn restarted(stem: &str, next: &str) -> bool {
+    let Some(particle) = next.strip_prefix(stem) else {
+        return false;
+    };
+    if !(6..=36).contains(&stem.len())
+        || !matches!(particle, "이" | "가" | "은" | "는" | "을" | "를")
+        || !stem.chars().all(|c| ('가'..='힣').contains(&c))
+        || matches!(
+            stem,
+            "정말"
+                | "진짜"
+                | "너무"
+                | "아주"
+                | "매우"
+                | "많이"
+                | "절대"
+                | "다시"
+                | "빨리"
+                | "계속"
+                | "하나"
+                | "둘째"
+                | "각각"
+                | "매일"
+                | "안돼"
+                | "아니"
+                | "하지"
+                | "말고"
+                | "천천히"
+                | "하루"
+                | "서로"
+                | "모두"
+                | "조금"
+                | "아니요"
+                | "첫째"
+                | "셋째"
+                | "지금"
+                | "여기"
+                | "거기"
+                | "각자"
+                | "사이"
+                | "멀리"
+        )
+    {
+        return false;
+    }
+    let batchim = !(stem.chars().next_back().unwrap() as u32 - '가' as u32).is_multiple_of(28);
+    batchim == matches!(particle, "이" | "은" | "을")
+}
 pub fn polish(t: &str) -> String {
     if warning(t)
-        || ["`", "\"", "“", "”", "://", "=>", "==", "()", "{}", "‘", "’"]
-            .iter()
-            .any(|s| t.contains(s))
+        || [
+            "`", "\"", "'", "「", "」", "『", "』", "“", "”", "://", "=>", "==", "()", "{}", "‘",
+            "’",
+        ]
+        .iter()
+        .any(|s| t.contains(s))
     {
         return t.into();
     }
@@ -273,11 +329,10 @@ pub fn polish(t: &str) -> String {
         }
         let word = w.trim_end_matches([',', '.', '!', '?']);
         const REPEATABLE: &str = "이거 그거 저거 이걸 그걸 저걸 제가 저는 우리 우리가 저희가 저희는 그리고 그래서 그런데 그러면 일단 우선 이제 지금 여기 거기 이게 그게 확인하고 확인해서 부탁드려요 해주세요";
-        if words
-            .last()
-            .is_some_and(|last| last.trim_end_matches(',') == word)
-            && REPEATABLE.split_whitespace().any(|s| s == word)
-        {
+        if words.last().is_some_and(|last| {
+            (last.trim_end_matches(',') == word && REPEATABLE.split_whitespace().any(|s| s == word))
+                || restarted(last, word)
+        }) {
             words.pop();
         }
         words.push(w);
@@ -459,6 +514,54 @@ mod tests {
             &("디버킹".into(), "디버깅".into())
         ));
         assert!(!copy_candidate("PTS", "TTS", &("PTS".into(), "TTS".into())));
+    }
+    #[test]
+    fn particle_restarts() {
+        for (source, target) in [
+            (
+                "선택적일 필요 없고 그냥 계속 비서 비서가 얘기하는 것처럼 얘기하면 될 것 같아요",
+                "선택적일 필요 없고 그냥 계속 비서가 얘기하는 것처럼 얘기하면 될 것 같아요",
+            ),
+            ("회의 회의가 시작됐어요", "회의가 시작됐어요"),
+            ("일정 일정은 내일", "일정은 내일"),
+            ("계획 계획을 변경", "계획을 변경"),
+            (
+                "자료 자료를 읽고 문서 문서는 보관",
+                "자료를 읽고 문서는 보관",
+            ),
+            ("작업 작업이 끝났다.", "작업이 끝났다."),
+            ("문서 음 문서를 줘", "문서를 줘"),
+        ] {
+            assert_eq!(polish(source), target);
+            assert_eq!(polish(target), target);
+        }
+        for s in [
+            "정말 정말 좋아",
+            "진짜 진짜가 왔어",
+            "하루 하루가 소중해",
+            "하지 마 하지 마",
+            "아니 아니요",
+            "하나 하나를",
+            "12 12",
+            "A2UI A2UI가",
+            "비서 비서",
+            "나 나는",
+            "비서 비서실",
+            "문서 문서가방",
+            "비서. 비서가",
+            "회의, 회의가",
+            "계획 계획가",
+            "비서 비서이",
+            "비서 비서에게",
+            "비서 비서가 [인식되지 않은 구간]",
+            "‘비서 비서가’ 그대로",
+            "메모 '오늘 비서 비서가 와요'",
+            "코드 `비서 비서가`",
+            "https://example.org 비서 비서가",
+            "문서/문서 문서가",
+        ] {
+            assert_eq!(polish(s), s);
+        }
     }
     #[test]
     fn words() {
