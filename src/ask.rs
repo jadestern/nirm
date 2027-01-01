@@ -2,6 +2,7 @@
 mod a2ui;
 mod agent;
 mod codex;
+mod inline;
 mod progress;
 use agent::{Session, Update};
 use gpui::{
@@ -45,6 +46,7 @@ pub struct Panel {
     bullets: Option<bool>,
     scroll: ScrollHandle,
     question: String,
+    inline: Option<inline::Inline>,
     surface: Option<a2ui::Surface>,
     answer: String,
     session: Option<Session>,
@@ -96,6 +98,7 @@ impl Panel {
                         bullets: None,
                         scroll: ScrollHandle::new(),
                         question: String::new(),
+                        inline: None,
                         surface: None,
                         answer: String::new(),
                         session: None,
@@ -141,6 +144,7 @@ impl Panel {
         self.draft.clear();
         self.bullets = None;
         self.question.clear();
+        self.inline = None;
         self.surface = None;
         self.answer.clear();
         self.phase = Phase::Listening;
@@ -262,6 +266,11 @@ impl Panel {
             Update::Answer(text) => {
                 self.phase = Phase::Answer;
                 self.surface = a2ui::Surface::parse(&text);
+                self.inline = if self.surface.is_none() && !a2ui::pending(&text) {
+                    inline::Inline::parse(&text)
+                } else {
+                    None
+                };
                 if self.surface.is_some() {
                     self.scroll.set_offset(point(px(0.), px(0.)));
                 }
@@ -286,6 +295,7 @@ impl Panel {
             return;
         }
         if let Some(reply) = self.approval.take() {
+            self.inline = None;
             self.surface = None;
             self.answer.clear();
             self.phase = Phase::Working;
@@ -490,6 +500,9 @@ impl Render for Panel {
                     .child(match &self.surface {
                         Some(surface) if !surface.raw && self.phase == Phase::Answer => {
                             surface.view("root", cx)
+                        }
+                        None if self.phase == Phase::Answer && self.inline.is_some() => {
+                            self.inline.as_ref().unwrap().view("plain")
                         }
                         _ => div().child(visible.to_owned()).into_any_element(),
                     }),

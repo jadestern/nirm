@@ -1,12 +1,18 @@
 //! Bounded A2UI v0.9.1 basic catalog subset. No remote resources or agent actions.
-use super::Panel;
+use super::{Panel, inline::Inline};
 use crate::ink::{self, Ink};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const CATALOG: &str = "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json";
-pub(super) const GUIDE: &str = r#"사용자가 체크리스트나 요약 카드를 요청하면 답변 전체를 다음 형식의 a2ui 코드 블록 하나로 작성한다. 각 줄은 독립된 JSON이다. 제목과 항목은 요청에 맞게 바꾼다. Card(child), Column(children), Row(children), Text(text), Divider, CheckBox(label, value 불리언)만 쓴다. 모든 값은 리터럴이다. 체크는 화면 내 표시용이다. 승인과 작업 실행에는 쓰지 않는다. 그 외 답변은 일반 텍스트로 쓴다.
+pub(super) const GUIDE: &str = r#"매 답변마다 질문의 의도와 앞선 대화에 맞춰 표시 형식을 직접 선택한다. 사용자가 형식을 말할 필요가 없다. 형식을 묻지 않는다.
+- 짧은 질문이어도 여러 관측값이나 상태, 기준 시각, 출처 등 관련된 정보가 함께 있으면 A2UI로 구성한다. 핵심을 한눈에 보이도록 Card 안의 Column에 짧은 제목, 핵심 값, 설명, 출처 순으로 배치한다. 수치가 있다면 Row 안에 최대 3개의 Column을 놓고 각 Column에 caption 라벨과 h1 값(단위 포함)을 놓는다. 제공되지 않은 값이나 출처는 만들지 않는다. 출처는 caption에 [이름](https://...) 형식으로 쓴다.
+- 일반 답변으로 먼저 확인해야 하는 승인·모호한 요청, 짧은 사실·계산·대화, 그대로 복사할 글과 코드는 일반 텍스트다. 사용자가 지정한 형식을 우선한다.
+- 준비물, 장보기, 할 일처럼 하나씩 확인할 항목은 A2UI Card 안에 CheckBox를 쓴다. 체크는 로컬 표시용이며 실행·승인·저장 여부를 뜻하지 않는다.
+- 두 가지 이상의 비교·추천, 여러 단계의 방법, 일정, 여러 요점의 설명은 A2UI Card 안에 짧은 제목과 Text들을 쓴다. 두 대상을 비교하면 Row 안에 각각 Column을 두고 같은 기준의 요점을 짧게 쓰고, 방법은 순서대로 번호를 붙인다. 설명에 체크박스를 쓰지 않는다.
+- 이어지는 질문이 앞선 목록의 일부를 고치면 해당 조건을 반영한 전체 카드를 다시 만든다. 단순한 후속 질문은 짧게 답한다. 이전 화면의 체크 상태를 추측하지 않는다.
+A2UI는 아래 예시처럼 답변 전체를 하나의 a2ui 코드 블록으로 작성한다. 첫 줄은 그대로 쓰고 다음 줄은 내용에 맞춰 작성한다. 각 줄은 독립된 JSON이다. 예시 내용은 반복하지 않는다. Card(child), Column(children), Row(children), Text(text, 선택 variant h1, h3 또는 caption), Divider, CheckBox(label, value 불리언)만 쓴다. 모든 값은 리터럴이며 id는 중복 없이 root부터 각 노드를 한 번씩만 연결한다. 64개 노드 이내로 간결하게 쓰고, 필수 출처와 주의사항도 보존한다.
 ```a2ui
 {"version":"v0.9.1","createSurface":{"surfaceId":"n","catalogId":"https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json"}}
 {"version":"v0.9.1","updateComponents":{"surfaceId":"n","components":[{"id":"root","component":"Card","child":"list"},{"id":"list","component":"Column","children":["title","one","two","three"]},{"id":"title","component":"Text","variant":"h3","text":"금요일 배포 준비"},{"id":"one","component":"CheckBox","label":"로그인 오류 문구 수정","value":false},{"id":"two","component":"CheckBox","label":"모바일 줄바꿈 확인","value":false},{"id":"three","component":"CheckBox","label":"팀에 검토 요청","value":false}]}}
@@ -14,6 +20,7 @@ pub(super) const GUIDE: &str = r#"사용자가 체크리스트나 요약 카드�
 
 pub(super) struct Surface {
     nodes: HashMap<String, Value>,
+    inline: HashMap<String, Inline>,
     pub raw: bool,
 }
 
@@ -59,10 +66,24 @@ impl Surface {
                 }
             }
         }
-        let ui = Self { nodes, raw: false };
+        let mut ui = Self {
+            nodes,
+            inline: HashMap::new(),
+            raw: false,
+        };
         let mut seen = HashSet::new();
         ui.validate("root", 0, &mut seen)?;
-        (seen.len() == ui.nodes.len()).then_some(ui)
+        if seen.len() != ui.nodes.len() {
+            return None;
+        }
+        for (id, node) in &ui.nodes {
+            if let Some(text) = node["text"].as_str()
+                && let Some(span) = Inline::parse(text)
+            {
+                ui.inline.insert(id.clone(), span);
+            }
+        }
+        Some(ui)
     }
     fn validate(&self, id: &str, depth: usize, seen: &mut HashSet<String>) -> Option<()> {
         if depth > 8 || !seen.insert(id.to_owned()) {
@@ -115,11 +136,23 @@ impl Surface {
         let base = div().min_w_0().flex_shrink_0();
         match node["component"].as_str().unwrap() {
             "Column" | "Row" => {
-                let row = node["component"] == "Row";
+                let row =
+                    node["component"] == "Row" && node["children"].as_array().unwrap().len() <= 3;
                 let mut group = base.flex().gap(px(ink::GAP)).when(!row, |d| d.flex_col());
                 for key in node["children"].as_array().unwrap() {
                     let item = self.view(key.as_str().unwrap(), cx);
-                    group = group.child(div().min_w_0().when(row, |d| d.flex_1()).child(item));
+                    group = group.child(
+                        div()
+                            .min_w_0()
+                            .when(row, |d| {
+                                d.flex_1()
+                                    .bg(rgb(ink::PANEL))
+                                    .rounded(px(9.))
+                                    .px(px(10.))
+                                    .py(px(7.))
+                            })
+                            .child(item),
+                    );
                 }
                 group.into_any_element()
             }
@@ -176,10 +209,14 @@ impl Surface {
             }
             _ => {
                 let d = match node["variant"].as_str() {
-                    Some("h1" | "h2" | "h3" | "h4" | "h5") => base.type_style(ink::QUESTION),
+                    Some("h1") => base.type_style(ink::VALUE).text_color(rgb(ink::MINT)),
+                    Some("h2" | "h3" | "h4" | "h5") => base.type_style(ink::QUESTION),
                     Some("caption") => base.type_style(ink::LABEL).text_color(rgb(ink::MUTED)),
                     _ => base,
                 };
+                if let Some(span) = self.inline.get(id) {
+                    return d.child(span.view(id)).into_any_element();
+                }
                 d.child(node["text"].as_str().unwrap().to_owned())
                     .into_any_element()
             }
@@ -194,6 +231,24 @@ pub(super) fn example() -> String {
 #[cfg(test)]
 mod tests {
     use super::{CATALOG, Surface, example, pending};
+    #[test]
+    fn values_and_sources_share_one_tree() {
+        let header = example().lines().take(2).collect::<Vec<_>>().join("\n");
+        let update = serde_json::json!({"version":"v0.9.1","updateComponents":{"surfaceId":"n","components":[
+            {"id":"root","component":"Card","child":"body"},
+            {"id":"body","component":"Column","children":["comparison","source"]},
+            {"id":"comparison","component":"Row","children":["a","b"]},
+            {"id":"a","component":"Text","text":"23%","variant":"h1"},
+            {"id":"b","component":"Text","text":"19%","variant":"h1"},
+            {"id":"source","component":"Text","text":"[자료](https://example.org/page)","variant":"caption"}
+        ]}});
+        let ui = Surface::parse(&format!("{header}\n{update}\n```")).unwrap();
+        assert_eq!(ui.inline.len(), 1);
+        assert!(ui.inline.contains_key("source"));
+        assert_eq!(ui.nodes["a"]["text"], "23%");
+        assert!(Surface::parse("그럼 210분입니다.").is_none());
+    }
+
     #[test]
     fn local_only() {
         let mut s = Surface::parse(&example()).unwrap();

@@ -46,6 +46,7 @@ impl Type {
 }
 const SANS: &str = "Pretendard";
 pub const LIVE: Type = Type::new(SANS, 19., 28., FontWeight::MEDIUM);
+pub const VALUE: Type = Type::new(SANS, 28., 34., FontWeight::SEMIBOLD);
 pub const QUESTION: Type = Type::new(SANS, 20., 30., FontWeight::SEMIBOLD);
 pub const ANSWER: Type = Type::new(SANS, 17., 27., FontWeight::NORMAL);
 pub const TITLE: Type = Type::new("Wanted Sans", 15., 22., FontWeight::SEMIBOLD);
