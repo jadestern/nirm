@@ -80,16 +80,26 @@ fn run(cmd: &mut Command, epoch: u64) -> bool {
         }
     }
 }
-fn play(s: &str, epoch: u64) -> Option<()> {
+static COOLDOWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
     let mut cmd = Command::new("/usr/bin/python");
     cmd.args(["-I", "-c", include_str!("synthesize.py")]);
     let dir = tempfile::tempdir().ok()?;
     let wav = dir.path().join("speech.wav");
     let path = dir.path().join("job.json");
     let voice = std::env::var("NIRM_VOICE").unwrap_or_else(|_| "Yerin".into());
-    let job = json!({"items":[{"voice":voice,"text":s,"wav":wav}]});
+    let allow = cloud
+        && COOLDOWN
+            .lock()
+            .ok()?
+            .is_none_or(|t| t.elapsed().as_secs() >= 90);
+    let job = json!({"items":[{"voice":voice,"text":s,"wav":wav,"allow_cloud":allow}]});
     std::fs::write(&path, job.to_string()).ok()?;
-    if !run(cmd.arg(path), epoch) {
+    let produced = run(cmd.arg(&path), epoch);
+    if path.with_extension("failed").is_file() {
+        *COOLDOWN.lock().ok()? = Some(Instant::now())
+    }
+    if !produced {
         return None;
     }
     if EPOCH.load(Ordering::Acquire) != epoch {
@@ -97,7 +107,7 @@ fn play(s: &str, epoch: u64) -> Option<()> {
     }
     run(Command::new("paplay").arg(wav), epoch).then_some(())
 }
-pub fn speak(s: String) {
+pub fn speak(s: String, cloud: bool) {
     if s.trim().is_empty()
         || MUTED.load(Ordering::Acquire)
         || std::env::var_os("NIRM_NO_TTS").is_some()
@@ -107,7 +117,7 @@ pub fn speak(s: String) {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     BUSY.store(epoch, Ordering::Release);
     thread::spawn(move || {
-        let _ = play(&s, epoch);
+        let _ = play(&s, epoch, cloud);
         let _ = BUSY.compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Relaxed);
     });
 }

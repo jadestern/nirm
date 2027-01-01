@@ -700,7 +700,8 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                                     .as_str()
                                     .and_then(|note| h.garden.offer(note));
                             }
-                            super::speech::speak(speech);
+                            let cloud = !c.viewing && meta["say"].as_str() == Some(&speech);
+                            super::speech::speak(speech, cloud);
                             h.listen = wait && !c.viewing;
                         }
                         h.serial += 1;

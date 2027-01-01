@@ -276,7 +276,9 @@ AI 활동에서 `cargo test --release`, `git diff --stat` 등 알려진 명령�
 
 ### 음성 요약과 후속 질문
 
-AI 응답의 한국어 요약은 paper-read와 같은 Phonon으로 읽는다. 로컬 음성 서버(127.0.0.1:8765)에서 24kHz 모노 WAV를 받아 재생한다. 서버가 없으면 인접 저장소의 `../paper-read/plugins/tts/phonon`을 CPU 2스레드로 실행한다. `NIRM_VOICE` 기본값은 Yerin이며 Jinwoo, Mijin, Hyesun 등도 가능하다. Phonon에서 제공하는 화자만 지원한다. `paplay`와 로컬 음성 모델이 없으면 텍스트는 유지된다. “조용히 해줘”, “음소거 해제”를 지원한다. `NIRM_NO_TTS=1`로 끌 수 있다. 새 수음을 시작하면 재생을 중단한다.
+AI 음성 요약에는 선택적으로 Vertex AI의 Gemini 3.8 Flash-Lite TTS(Sulafat)를 사용한다. 로컬 전용 파일 `config/vertex-tts.local.json`에 `{"project":"프로젝트-ID","voice":"Sulafat"}`를 두고 gcloud ADC를 사용한다. 설정이 없거나 `NIRM_LOCAL_TTS=1`이면 로컬만 사용한다. 화면 안내 응답과 전화번호·비밀값 등 감지된 문장은 로컬로 제한한다. 외부 TTS로는 220자 이하의 모델 음성 요약만 전송한다. 요약에도 개인 정보가 포함될 수 있고 탐지가 완벽하지 않다. 사용량에 따라 비용이 발생한다.
+
+인증·통신·오디오 검증 실패 또는 4.5초 초과 시 같은 문장을 로컬에서 합성한다. 그 뒤 90초간 Vertex를 건너뛰고 다음 적격 요청에서 다시 시도한다. 중복 재생을 막기 위해 합성이 완료된 후 재생한다. 로컬 음성은 paper-read와 같은 Phonon이다. 로컬 음성 서버(127.0.0.1:8765)에서 24kHz 모노 WAV를 받아 재생한다. 서버가 없으면 인접 저장소의 `../paper-read/plugins/tts/phonon`을 CPU 2스레드로 실행한다. `NIRM_VOICE` 기본값은 Yerin이며 Jinwoo, Mijin, Hyesun 등도 가능하다. Phonon에서 제공하는 화자만 지원한다. `paplay`와 로컬 음성 모델이 없으면 텍스트는 유지된다. “조용히 해줘”, “음소거 해제”를 지원한다. `NIRM_NO_TTS=1`로 끌 수 있다. 새 수음을 시작하면 재생을 중단한다.
 
 목록과 새 대화, 답변이 꼭 필요한 질문에서는 음성 재생이 끝난 뒤 자동 수음 표시가 뜬다. 말이 끊기면 자동 전송하며 15초간 응답이 완료되지 않으면 이전 화면으로 돌아간다. 주변 발화가 들어갈 수 있으므로 공용 공간에서는 패널을 닫는다.
 

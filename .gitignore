@@ -11,3 +11,4 @@ config/spelling.local.txt
 config/snippets.local.json
 config/usage.local.json
 config/usage.local.lock
+config/vertex-tts.local.json

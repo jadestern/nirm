@@ -172,7 +172,10 @@ impl Panel {
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
-        HUB.with_borrow_mut(|h| h.listen = false);
+        HUB.with_borrow_mut(|h| {
+            h.listen = false;
+            h.guide = None;
+        });
         self.bound = None;
         self.approval = None;
         self.previous = if self.phase == Phase::Answer {
