@@ -3,6 +3,7 @@ mod a2ui;
 mod activity;
 mod agent;
 mod codex;
+mod garden;
 mod inline;
 mod motion;
 mod progress;
@@ -144,6 +145,7 @@ impl Panel {
         HUB.with_borrow_mut(|h| {
             h.listen = false;
             h.picker = None;
+            h.garden = Default::default();
         });
         self.bound = None;
         self.clock = None;
@@ -338,6 +340,7 @@ impl Panel {
                 self.apply(Update::Approval(message.clone(), tx.clone()), cx);
             } else if c.pending.is_empty() {
                 self.apply(Update::Answer(c.answer.clone()), cx);
+                self.prompt = c.offer.clone().unwrap_or_default();
             } else {
                 self.phase = Phase::Working;
                 self.updated = Instant::now();
@@ -660,7 +663,7 @@ impl Render for Panel {
             );
             ""
         } else if writing {
-            &self.progress.preview
+            self.progress.preview.split("\n<nirm>").next().unwrap_or("")
         } else {
             &self.answer
         };

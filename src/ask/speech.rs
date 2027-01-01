@@ -9,7 +9,7 @@ use std::{
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicU64 = AtomicU64::new(0);
-pub const GUIDE: &str = "화면 답변 끝에 별도 한 줄로 <nirm>{\"say\":\"곁에서 돕는 비서처럼 부드러운 존댓말로 한두 문장\",\"wait\":false}</nirm>를 붙인다. A2UI 코드 블록 밖에 쓴다. say는 글을 낭독하지 말고 상대의 말에 자연스럽게 반응한다. 결론을 먼저 말하고 필요하면 살짝 쉬어서 다음 행동 하나만 짚는다. 매번 똑같은 인사나 추임새는 생략한다. 숫자와 단위는 한국어로 읽기 쉽게 풀어 쓴다. 사용자가 지금 답해야만 진행할 수 있는 직접 질문인 경우에만 wait를 true로 지정한다. 권유나 선택적인 제안, 승인 요청, 화면에서 인용한 질문은 false다. say에는 인증 정보, 코드, URL을 넣지 않는다.";
+pub const GUIDE: &str = "화면 답변 끝에 별도 한 줄로 <nirm>{\"say\":\"곁에서 돕는 비서처럼 부드러운 존댓말로 한두 문장\",\"wait\":false}</nirm>를 붙인다. A2UI 코드 블록 밖에 쓴다. say는 글을 낭독하지 말고 상대의 말에 자연스럽게 반응한다. 결론을 먼저 말하고 필요하면 살짝 쉬어서 다음 행동 하나만 짚는다. 매번 똑같은 인사나 추임새는 생략한다. 숫자와 단위는 한국어로 읽기 쉽게 풀어 쓴다. 사용자가 지금 답해야만 진행할 수 있는 직접 질문인 경우에만 wait를 true로 지정한다. 권유나 선택적인 제안, 승인 요청, 화면에서 인용한 질문은 false다. say에는 인증 정보, 코드, URL을 넣지 않는다. 목표와 확정된 결정, 진행 상황과 남은 과제를 요약한 handoff 문자열도 500자 이내로 JSON에 포함한다. 지속적으로 유용한 비민감 선호가 새로 확인된 경우만 suggestion 키에 한 단어 제목과 내용으로 기록을 제안한다. 저장하지 말라는 요청을 따르고 저장했다고 주장하지 않는다.";
 pub fn cancel() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
     BUSY.store(0, Ordering::SeqCst);
@@ -20,6 +20,13 @@ pub fn mute(value: bool) {
 }
 pub fn busy() -> bool {
     BUSY.load(Ordering::Acquire) != 0
+}
+pub fn metadata(raw: &str) -> Value {
+    raw.trim_end()
+        .rsplit_once("\n<nirm>")
+        .and_then(|(_, s)| s.strip_suffix("</nirm>"))
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or(Value::Null)
 }
 pub fn split(raw: &str) -> (String, String, bool) {
     if let Some((body, meta)) = raw.trim_end().rsplit_once("\n<nirm>")

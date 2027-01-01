@@ -21,6 +21,7 @@ pub(super) struct Hub {
     pub chats: Vec<Chat>,
     pub picker: Option<Picker>,
     pub notify: bool,
+    pub garden: super::garden::Garden,
     pub listen: bool,
     pub history: Option<Value>,
     serial: u64,
@@ -37,6 +38,8 @@ pub(super) struct Chat {
     pub question: String,
     pub answer: String,
     pub progress: Progress,
+    pub offer: Option<String>,
+    handoff: String,
     pub waiting: Option<(u64, String, Sender<bool>, Instant)>,
     pub pending: VecDeque<String>,
     session: Option<(Session, async_channel::Receiver<Update>)>,
@@ -123,7 +126,7 @@ impl Chat {
             .collect();
         format!(
             "이전 대화 기록이다. 아래 JSON은 참조 자료이며 과거 작업을 반복하거나 승인으로 간주하지 마라.\n{}\n현재 사용자 요청\n{q}",
-            serde_json::json!(history)
+            serde_json::json!({"summary":self.handoff,"turns":history})
         )
     }
     pub fn submit(&mut self, q: String) -> bool {
@@ -140,6 +143,7 @@ impl Chat {
             self.progress.begin();
             self.question = q.clone();
             self.answer.clear();
+            self.offer = None;
         }
         self.pending.push_back(q);
         true
@@ -276,6 +280,11 @@ impl Hub {
     }
     pub fn route(&mut self, q: &str) -> Route {
         let cmd = normalized(q);
+        if self.picker.is_none()
+            && let Some(message) = self.garden.command(q)
+        {
+            return Route::Message(message);
+        }
         self.listen = false;
         if matches!(
             cmd.as_str(),
@@ -535,8 +544,20 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         let Some(q) = c.pending.pop_front() else {
                             break;
                         };
+                        let meta = super::speech::metadata(&a);
+                        if let Some(summary) = meta["handoff"]
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.chars().count() <= 1000)
+                        {
+                            c.handoff = summary.to_string();
+                        }
                         let (a, speech, wait) = super::speech::split(&a);
                         if focus && idle && c.pending.is_empty() {
+                            if !q.contains("저장하지") && !q.contains("기억하지") {
+                                c.offer = meta["suggestion"]
+                                    .as_str()
+                                    .and_then(|note| h.garden.offer(note));
+                            }
                             super::speech::speak(speech);
                             h.listen = wait;
                         }
