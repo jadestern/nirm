@@ -105,7 +105,23 @@ fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
     if EPOCH.load(Ordering::Acquire) != epoch {
         return None;
     }
-    run(Command::new("paplay").arg(wav), epoch).then_some(())
+    let balanced = dir.path().join("balanced.wav");
+    let ok = run(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-loglevel", "error", "-i"])
+            .arg(&wav)
+            .args(["-af", "loudnorm=I=-19:TP=-2:LRA=7", "-ar", "24000"])
+            .arg(&balanced),
+        epoch,
+    );
+    if EPOCH.load(Ordering::Acquire) != epoch {
+        return None;
+    }
+    run(
+        Command::new("paplay").arg(if ok { balanced } else { wav }),
+        epoch,
+    )
+    .then_some(())
 }
 pub fn speak(s: String, cloud: bool) {
     if s.trim().is_empty()

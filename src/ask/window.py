@@ -48,11 +48,23 @@ def active():
 
 
 def signature(im):
-    return im.convert("L").resize((48, 32)).tobytes()
+    return im.convert("L").resize((192, 128)).tobytes()
 
 
 def changed(a, b):
-    return a is None or sum(abs(x - y) > 28 for x, y in zip(a, b)) > len(b) * 0.09
+    if a is None:
+        return True
+    # Text-only transitions can affect less than 1% of a full window.
+    # Require separate rows of changes to ignore a cursor or a single badge.
+    rows = [0] * 128
+    for i, (x, y) in enumerate(zip(a, b)):
+        if abs(x - y) > 28:
+            rows[i // 192] += 1
+    count = sum(rows)
+    if count > len(b) * 0.09:
+        return True
+    bands = [i for i, pixels in enumerate(rows) if pixels >= 5]
+    return count >= 110 and len(bands) >= 6 and bands[-1] - bands[0] >= 20
 
 
 def stream(key):
@@ -106,11 +118,12 @@ def stream(key):
         if not nodes:
             return
         pipe = Gst.parse_launch(
-            f"pipewiresrc path={nodes[0]} ! videoconvert ! video/x-raw,format=RGB ! appsink name=out max-buffers=1 drop=true sync=false"
+            f"pipewiresrc path={nodes[0]} ! glupload ! glcolorconvert ! gldownload ! videoconvert ! video/x-raw,format=RGB ! appsink name=out max-buffers=1 drop=true sync=false"
         )
         sink = pipe.get_by_name("out")
         pipe.set_state(Gst.State.PLAYING)
-        end = time.monotonic() + 120
+        start = time.monotonic()
+        end = start + 120
         last = None
         sent = 0
         while time.monotonic() < end and sent < 6:
@@ -118,6 +131,12 @@ def stream(key):
                 return
             sample = sink.emit("try-pull-sample", Gst.SECOND)
             if sample is None:
+                if last is None and time.monotonic() - start > 10:
+                    return
+                if pipe.get_bus().pop_filtered(
+                    Gst.MessageType.ERROR | Gst.MessageType.EOS
+                ):
+                    return
                 continue
             info = sample.get_caps().get_structure(0)
             w, h = info.get_value("width"), info.get_value("height")

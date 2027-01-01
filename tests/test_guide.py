@@ -21,6 +21,14 @@ class Guide(unittest.TestCase):
         img.paste("black", (0, 0, 400, 160))
         self.assertTrue(g.changed(first, g.signature(img)))
 
+    def test_sparse_page_vs_small_badge(self):
+        img = Image.new("L", (192, 128), 255)
+        first = g.signature(img)
+        img.paste(0, (10, 5, 40, 10))
+        self.assertFalse(g.changed(first, g.signature(img)))
+        img.paste(0, (10, 29, 32, 34))
+        self.assertTrue(g.changed(first, g.signature(img)))
+
     def test_windows(self):
         w = {"id": 5, "app_id": "org.example.Settings", "title": "설정"}
         self.assertTrue(g.eligible(w))

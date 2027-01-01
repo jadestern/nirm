@@ -351,7 +351,7 @@ impl Hub {
         }
         if let Some(goal) = q
             .strip_prefix("화면 안내 시작")
-            .map(|s| s.trim_start_matches([' ', ',']).trim_end_matches('.'))
+            .map(|s| s.trim_start_matches([' ', ',', '.']).trim_end_matches('.'))
         {
             if goal.is_empty() {
                 return Route::Message("화면 안내 시작 뒤에 목표를 말해 주세요.".into());
@@ -700,7 +700,7 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                                     .as_str()
                                     .and_then(|note| h.garden.offer(note));
                             }
-                            let cloud = !c.viewing && meta["say"].as_str() == Some(&speech);
+                            let cloud = meta["say"].as_str() == Some(&speech);
                             super::speech::speak(speech, cloud);
                             h.listen = wait && !c.viewing;
                         }
