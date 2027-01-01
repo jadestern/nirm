@@ -117,12 +117,37 @@ impl Server {
         let start = Instant::now();
         loop {
             sink.check()?;
+            if let Some(id) = self.turn.clone()
+                && let Ok((target, text)) = sink.steer.try_recv()
+                && target == id
+            {
+                self.serial += 1;
+                self.send(json!({"id":format!("steer-{}",self.serial),"method":"turn/steer","params":{"threadId":self.thread_id,"expectedTurnId":id,"input":[{"type":"text","text":text}]}}))?;
+            }
             ensure!(start.elapsed() < Duration::from_secs(300), "agent idle");
             let msg = match self.messages.recv_timeout(Duration::from_millis(100)) {
                 Ok(msg) => msg,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => bail!("server offline"),
             };
+            if msg["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("steer-"))
+            {
+                sink.progress(Event::Tool {
+                    id: msg["id"].as_str().unwrap().into(),
+                    label: "방향 변경",
+                    detail: if msg["error"].is_null() {
+                        "전달 완료"
+                    } else {
+                        "전달 실패"
+                    }
+                    .into(),
+                    done: true,
+                    failed: !msg["error"].is_null(),
+                })?;
+                continue;
+            }
             if msg.get("id").is_some() && msg.get("method").is_some() {
                 let response = approval(&msg, sink)?;
                 sink.check()?;
@@ -152,6 +177,7 @@ impl Server {
         )?;
         let id = started["turn"]["id"].as_str().context("turn")?.to_owned();
         self.turn = Some(id.clone());
+        sink.turn(id.clone())?;
         sink.progress(Event::Accepted)?;
         let mut answer = None;
         let mut stream = Stream::default();

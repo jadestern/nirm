@@ -46,6 +46,7 @@ pub(super) struct Chat {
     context: VecDeque<(String, String)>,
     usage: Option<(u64, u64)>,
     model: Engine,
+    turn: Option<String>,
     revert: Option<Engine>,
     pub touched: u64,
 }
@@ -161,6 +162,7 @@ impl Chat {
         true
     }
     fn stop(&mut self) {
+        self.turn = None;
         self.waiting = None;
         self.session = None;
         for q in self.pending.drain(..) {
@@ -302,6 +304,20 @@ impl Hub {
             );
         }
         if self.picker.is_none() {
+            if let Some(task) = q
+                .strip_prefix("방향 변경, ")
+                .or_else(|| q.strip_prefix("방향 변경 "))
+                .filter(|s| !s.trim().is_empty())
+            {
+                let c = self.current();
+                if c.waiting.is_none()
+                    && let (Some(id), Some((session, _))) = (&c.turn, &c.session)
+                    && session.steer.send((id.clone(), task.into())).is_ok()
+                {
+                    return Route::Show;
+                }
+                return Route::Message("현재 작업에 방향 변경을 전달할 수 없습니다.".into());
+            }
             let model = match cmd.as_str() {
                 "클로드로바꿔줘" | "클로드로전환" => Some(Engine::Claude),
                 "코덱스로바꿔줘" | "코덱스로전환" => Some(Engine::Codex),
@@ -535,12 +551,14 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                 status.changed |= focus;
                 match update {
                     Update::Progress(e) => c.progress.apply(e),
+                    Update::Turn(id) => c.turn = Some(id),
                     Update::Usage(used, limit) => c.usage = Some((used, limit)),
                     Update::Approval(title, tx) => {
                         h.serial += 1;
                         c.waiting = Some((h.serial, title, tx, Instant::now()));
                     }
                     Update::Answer(a) => {
+                        c.turn = None;
                         let Some(q) = c.pending.pop_front() else {
                             break;
                         };
@@ -581,6 +599,7 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         }
                     }
                     Update::Failed => {
+                        c.turn = None;
                         c.session = None;
                         c.revert_model();
                         c.waiting = None;

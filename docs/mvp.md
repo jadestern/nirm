@@ -318,3 +318,5 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 Supertonic 3는 `target/speech-env/bin/python -I -c "$(cat src/ask/synthesize.py)" job.json`으로 별도 실행해 음성과 지연을 확인한다. 작업 파일은 `{"items":[{"voice":"F3","text":"안녕하세요.","wav":"test.wav"}]}` 형식이다. 음성 재생까지의 시간과 순수 합성 시간을 구분한다.
 
 `cargo test --release --locked ask::garden`은 임시 저장소만 사용한다. 추론만으로 쓰기가 발생하지 않는지, 명시적 저장·갱신·삭제가 한 원본에 반영되는지 확인한다.
+
+Codex 방향 변경은 요청에 expectedTurnId가 포함되는지, 다른 턴으로 변경된 경우 이전 지시가 전달되지 않는지 확인한다.

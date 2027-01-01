@@ -21,16 +21,22 @@ pub(super) enum Update {
     Answer(String),
     Failed,
     Usage(u64, u64),
+    Turn(String),
 }
 
 pub(super) struct Sink {
     tx: async_channel::Sender<Update>,
+    pub steer: mpsc::Receiver<(String, String)>,
     closed: Arc<AtomicBool>,
 }
 
 impl Sink {
     pub fn check(&self) -> Result<()> {
         ensure!(!self.closed.load(Ordering::Acquire), "panel closed");
+        Ok(())
+    }
+    pub fn turn(&self, id: String) -> Result<()> {
+        self.tx.send_blocking(Update::Turn(id))?;
         Ok(())
     }
     pub fn usage(&self, used: u64, limit: u64) {
@@ -59,6 +65,7 @@ impl Sink {
 pub(super) struct Session {
     pub name: &'static str,
     requests: mpsc::Sender<String>,
+    pub steer: mpsc::Sender<(String, String)>,
     closed: Arc<AtomicBool>,
 }
 
@@ -72,12 +79,15 @@ impl Session {
     pub fn open(mut agent: impl Agent) -> (Self, async_channel::Receiver<Update>) {
         let (requests, rx) = mpsc::channel::<String>();
         let (tx, updates) = async_channel::bounded(32);
+        let (steer, steering) = mpsc::channel();
         let session = Self {
+            steer,
             name: agent.name(),
             requests,
             closed: Arc::default(),
         };
         let sink = Sink {
+            steer: steering,
             tx,
             closed: session.closed.clone(),
         };

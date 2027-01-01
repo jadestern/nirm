@@ -358,7 +358,7 @@ impl Panel {
         }
         self.updated = Instant::now();
         match update {
-            Update::Usage(..) => {}
+            Update::Turn(_) | Update::Usage(..) => {}
             Update::Progress(event) => {
                 let first = self.progress.preview.is_empty();
                 self.progress.apply(event);
