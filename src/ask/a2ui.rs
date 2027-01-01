@@ -124,6 +124,26 @@ impl Surface {
             })
             .then_some(())
     }
+    pub fn preferred_width(&self) -> f32 {
+        if self.raw {
+            return 760.;
+        }
+        let columns = self
+            .nodes
+            .values()
+            .filter(|n| n["component"] == "Row")
+            .filter_map(|n| n["children"].as_array())
+            .map(Vec::len)
+            .max()
+            .unwrap_or(1);
+        if columns >= 2 {
+            840.
+        } else if self.nodes.len() > 10 {
+            704.
+        } else {
+            ink::WIDTH
+        }
+    }
     fn toggle(&mut self, id: &str) {
         if let Some(n) = self.nodes.get_mut(id)
             && let Some(value) = n["value"].as_bool()

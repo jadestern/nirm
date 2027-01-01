@@ -4,6 +4,7 @@ mod agent;
 mod codex;
 mod inline;
 mod progress;
+mod reading;
 use agent::{Session, Update};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
@@ -36,7 +37,10 @@ pub struct Panel {
     opened: Instant,
     meter: ink::Meter,
     height: ink::Extent,
-    region: (f32, f32),
+    width: ink::Extent,
+    region: Option<Bounds<Pixels>>,
+    measure: bool,
+    previous: Option<reading::Previous>,
     reduced: bool,
     shown: Phase,
     changed: Instant,
@@ -58,7 +62,11 @@ pub struct Panel {
 
 impl Panel {
     pub fn open(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Self>>> {
-        let bounds = Bounds::centered(None, size(px(ink::WIDTH), px(360. + ink::TRAVEL)), cx);
+        let screen = cx
+            .primary_display()
+            .map(|d| d.bounds().size)
+            .unwrap_or(size(px(1024.), px(768.)));
+        let bounds = Bounds::centered(None, reading::envelope(screen), cx);
         let kind = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "nirm-ask".into(),
@@ -90,7 +98,10 @@ impl Panel {
                         phase: Phase::Listening,
                         meter: Default::default(),
                         height: ink::Extent::new(142.),
-                        region: (0., 0.),
+                        width: ink::Extent::new(ink::WIDTH),
+                        region: None,
+                        measure: true,
+                        previous: None,
                         reduced: ink::reduced(),
                         shown: Phase::Listening,
                         changed: Instant::now(),
@@ -140,6 +151,11 @@ impl Panel {
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
+        self.previous = if self.phase == Phase::Answer && self.scroll.max_offset().y > px(1.) {
+            Some(reading::Previous::take(self))
+        } else {
+            None
+        };
         self.progress = Progress::default();
         self.draft.clear();
         self.bullets = None;
@@ -209,6 +225,13 @@ impl Panel {
             return;
         }
         if self.phase != Phase::Preview || self.question.trim().is_empty() {
+            return;
+        }
+        if let Some(last) = self.previous.take()
+            && let Some(dir) = reading::direction(&self.question)
+        {
+            last.restore(self, dir);
+            cx.notify();
             return;
         }
         self.phase = Phase::Working;
@@ -333,41 +356,64 @@ impl Render for Panel {
         let opacity = intro * (1. - self.departure.progress(frame));
         let inset = (ink::TRAVEL * opacity).round();
         if self.shown != self.phase {
+            self.measure = true;
             self.shown = self.phase;
             self.changed = now;
         }
         let age = now.duration_since(self.changed).as_secs_f32();
         let busy = working || self.phase == Phase::Finishing;
-        let desired = match self.phase {
-            Phase::Listening | Phase::Preview | Phase::Finishing => {
-                if self.question.lines().count() > 2 || self.question.len() > 140 {
-                    264.
-                } else {
-                    182.
-                }
-            }
-            Phase::Working => 320.,
-            _ => 360.,
+        let view = win.viewport_size();
+        let answer = matches!(self.phase, Phase::Answer | Phase::Failed | Phase::Approval);
+        let target_width = if !answer {
+            ink::WIDTH
+        } else if self.progress.expanded {
+            760.
+        } else if let Some(ui) = &self.surface {
+            ui.preferred_width()
+        } else if self.answer.chars().count() > 130 {
+            720.
+        } else {
+            ink::WIDTH
+        };
+        let width = self
+            .width
+            .target(target_width.min(view.width.into()), now, self.reduced)
+            .round()
+            .min(view.width.into());
+        let cap = (f32::from(view.height) - ink::TRAVEL).max(1.);
+        let measured = reading::content_height(&self.scroll);
+        let desired = if answer {
+            (measured + ink::HEADER + ink::FOOTER + 22.).max(204.)
+        } else if busy {
+            (measured + 124.).clamp(240., 420.)
+        } else if self.question.lines().count() > 2 || self.question.len() > 140 {
+            264.
+        } else {
+            182.
         };
         let h = self
             .height
-            .target(desired, now, self.reduced)
+            .target(desired.min(cap), now, self.reduced)
             .round()
-            .min(360.);
-        if !self.closing() && self.region != (h, inset) {
-            let view = win.viewport_size();
-            win.set_input_region(Some(&[Bounds::new(
-                point(px(0.), view.height - px(h + inset)),
-                size(view.width, px(h)),
-            )]));
-            self.region = (h, inset);
+            .min(cap);
+        let region = Bounds::new(
+            point((view.width - px(width)) / 2., view.height - px(h + inset)),
+            size(px(width), px(h)),
+        );
+        if !self.closing() && self.region != Some(region) {
+            win.set_input_region(Some(&[region]));
+            self.region = Some(region);
         }
-        if !self.reduced
-            && (self.closing()
-                || busy
-                || age < 0.3
-                || self.height.moving(now)
-                || self.meter.moving())
+        let paging =
+            self.phase == Phase::Answer && measured + ink::HEADER + ink::FOOTER + 14. > cap;
+        if std::mem::take(&mut self.measure)
+            || (!self.reduced
+                && (self.closing()
+                    || busy
+                    || age < 0.3
+                    || self.height.moving(now)
+                    || self.width.moving(now)
+                    || self.meter.moving()))
         {
             win.request_animation_frame();
         }
@@ -508,7 +554,11 @@ impl Render for Panel {
                     }),
             )
         }
-        let mut footer = div().actions().child(hint);
+        let mut footer = div().actions().child(if paging {
+            "오른쪽 Ctrl · 다음 페이지 / 이전 페이지"
+        } else {
+            hint
+        });
         if let Some(surface) = &self.surface
             && !self.progress.expanded
             && self.phase == Phase::Answer
@@ -526,6 +576,7 @@ impl Render for Panel {
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(ui) = &mut this.surface {
                             ui.raw = !ui.raw;
+                            this.measure = true;
                             this.scroll.set_offset(point(px(0.), px(0.)));
                             cx.notify();
                         }
@@ -550,6 +601,7 @@ impl Render for Panel {
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.progress.expanded = !this.progress.expanded;
+                        this.measure = true;
                         this.scroll.set_offset(point(px(0.), px(0.)));
                         cx.notify();
                     })),
@@ -623,17 +675,24 @@ impl Render for Panel {
             .flex()
             .flex_col()
             .justify_end()
+            .items_center()
             .pb(px(inset))
             .opacity(opacity)
             .child(
                 div()
                     .surface()
-                    .w_full()
+                    .w(px(width))
                     .h(px(h))
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                        if e.keystroke.key == "escape" {
-                            this.dismiss(w, cx)
+                        match e.keystroke.key.as_str() {
+                            "escape" => this.dismiss(w, cx),
+                            key @ ("pageup" | "pagedown") if this.phase == Phase::Answer => {
+                                reading::page(&this.scroll, if key == "pageup" { -1. } else { 1. });
+                                this.updated = Instant::now();
+                                cx.notify();
+                            }
+                            _ => {}
                         }
                     }))
                     .child(
