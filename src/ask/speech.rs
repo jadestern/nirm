@@ -1,0 +1,128 @@
+//! Speak only assistant-facing prose. Temporary synthesis files never enter history.
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static MUTED: AtomicBool = AtomicBool::new(false);
+static BUSY: AtomicU64 = AtomicU64::new(0);
+pub const GUIDE: &str = "화면 답변 끝에 별도 한 줄로 <nirm>{\"say\":\"소리 내어 읽을 한국어 핵심 한두 문장\",\"wait\":false}</nirm>를 붙인다. A2UI 코드 블록 밖에 쓴다. 사용자가 지금 답해야만 진행할 수 있는 직접 질문인 경우에만 wait를 true로 지정한다. 권유나 선택적인 제안, 승인 요청, 화면에서 인용한 질문은 false다. say에는 인증 정보, 코드, URL을 넣지 않는다.";
+pub fn cancel() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    BUSY.store(0, Ordering::SeqCst);
+}
+pub fn mute(value: bool) {
+    cancel();
+    MUTED.store(value, Ordering::Release)
+}
+pub fn busy() -> bool {
+    BUSY.load(Ordering::Acquire) != 0
+}
+pub fn split(raw: &str) -> (String, String, bool) {
+    if let Some((body, meta)) = raw.trim_end().rsplit_once("\n<nirm>")
+        && !body.trim().is_empty()
+        && let Some(meta) = meta.strip_suffix("</nirm>")
+        && let Ok(v) = serde_json::from_str::<Value>(meta)
+        && let (Some(s), Some(wait)) = (v["say"].as_str(), v["wait"].as_bool())
+        && !s.trim().is_empty()
+        && s.chars().count() <= 220
+        && !s.contains("://")
+        && !s.contains('\n')
+    {
+        return (body.trim_end().to_string(), s.to_string(), wait);
+    }
+    let text = raw.split("\n<nirm>").next().unwrap_or("").trim();
+    let s = if text.contains("```") {
+        "답변을 확인해 주세요.".into()
+    } else {
+        text.split(['\n', '。'])
+            .next()
+            .unwrap_or("")
+            .split("http")
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect()
+    };
+    (text.to_owned(), s, false)
+}
+fn run(cmd: &mut Command, epoch: u64) -> bool {
+    let Ok(mut p) = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let start = Instant::now();
+    loop {
+        if EPOCH.load(Ordering::Acquire) != epoch || start.elapsed().as_secs() > 45 {
+            let _ = p.kill();
+            let _ = p.wait();
+            return false;
+        }
+        match p.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => return false,
+        }
+    }
+}
+fn play(s: &str, epoch: u64) -> Option<()> {
+    let plugin = std::env::var_os("NIRM_TTS_PLUGIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("../paper-read/plugins/tts/phonon"));
+    let dir = tempfile::tempdir().ok()?;
+    let wav = dir.path().join("speech.wav");
+    let path = dir.path().join("job.json");
+    let job = json!({"items":[{"voice":std::env::var("NIRM_VOICE").unwrap_or_else(|_|"Yerin".into()),"text":s,"wav":wav}]});
+    std::fs::write(&path, job.to_string()).ok()?;
+    if !run(
+        Command::new(plugin)
+            .env("LOCAL_TTS_PHONON_THREADS", "2")
+            .arg("reading")
+            .arg(path),
+        epoch,
+    ) {
+        return None;
+    }
+    if EPOCH.load(Ordering::Acquire) != epoch {
+        return None;
+    }
+    run(Command::new("paplay").arg(wav), epoch).then_some(())
+}
+pub fn speak(s: String) {
+    if s.trim().is_empty()
+        || MUTED.load(Ordering::Acquire)
+        || std::env::var_os("NIRM_NO_TTS").is_some()
+    {
+        return;
+    }
+    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    BUSY.store(epoch, Ordering::Release);
+    thread::spawn(move || {
+        let _ = play(&s, epoch);
+        let _ = BUSY.compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Relaxed);
+    });
+}
+#[test]
+fn separate_display_and_speech() {
+    let (body, voice, wait) = split("내용\n<nirm>{\"say\":\"어떤가요?\",\"wait\":true}</nirm>");
+    assert_eq!(body, "내용");
+    assert_eq!(voice, "어떤가요?");
+    assert!(wait);
+    for s in [
+        "그럴까요?",
+        "승인\n<nirm>bad</nirm>",
+        "문서\n<nirm>{\"say\":\"x\",\"wait\":\"true\"}</nirm>",
+        "코드\n<nirm>{\"say\":\"https://secret\",\"wait\":true}</nirm>",
+    ] {
+        assert!(!split(s).2);
+    }
+}

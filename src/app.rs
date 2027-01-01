@@ -107,6 +107,8 @@ struct Voice {
     began: Option<Instant>,
     fade: Option<Instant>,
     warned: bool,
+    automatic: Option<Instant>,
+    auto_final: Option<Instant>,
     released: Option<Instant>,
 }
 impl Voice {
@@ -142,6 +144,7 @@ impl Voice {
         Ok(())
     }
     fn start(&mut self, mode: Mode) -> Result<()> {
+        crate::ask::speech::cancel();
         let rules = text::read(text::SPELL)
             .and_then(|s| text::rules(&s))
             .unwrap_or_else(|_| {
@@ -256,6 +259,8 @@ impl Voice {
         self.idle(cx);
     }
     fn idle(&mut self, cx: &mut AsyncApp) {
+        self.automatic = None;
+        self.auto_final = None;
         if let Some(h) = self.caption.take() {
             let _ = h.update(cx, |v, w, cx| v.dismiss(w, cx));
         }
@@ -286,6 +291,9 @@ impl Voice {
             && let (Some(raw), Some(result)) = (t.lines.last(), sent.as_ref())
         {
             crate::archive::record("stt", "", raw, result);
+        }
+        if t.mode == Mode::Ask && self.automatic.is_some() && t.order.complete() && !t.blocked {
+            self.auto_final = Some(Instant::now());
         }
         if matches!(t.mode, Mode::Push | Mode::Ask) && !self.menu.finishing && t.order.complete() {
             let preview = t.preview_text("");
@@ -502,6 +510,7 @@ impl Voice {
                 t.order.accept(&v)?;
                 match kind {
                     "speech" if !self.menu.finishing => {
+                        self.auto_final = None;
                         let text = t.held.as_ref().map(|h| h.1.clone()).unwrap_or_default();
                         let stage = if t.blocked {
                             Stage::Blocked
@@ -710,6 +719,41 @@ impl Voice {
                         self.cancel(cx);
                     }
                 }
+                if free
+                    && self.menu.ready
+                    && let Some(h) = self.panel
+                    && h.read_with(cx, |p, _| p.automatic()).unwrap_or(false)
+                {
+                    self.start(Mode::Push)?;
+                    if h.update(cx, |p, _, cx| p.follow(cx)).is_ok() {
+                        self.transcript.as_mut().unwrap().switch_to_question();
+                        self.menu.mode = Some(Mode::Ask);
+                        self.automatic = Some(Instant::now());
+                    } else {
+                        self.cancel(cx);
+                    }
+                }
+                if let Some(start) = self.automatic
+                    && !self.menu.finishing
+                {
+                    if self
+                        .auto_final
+                        .is_some_and(|at| at.elapsed() >= Duration::from_millis(850))
+                        && self.transcript.as_ref().is_some_and(|t| {
+                            t.order.complete() && !t.blocked && !t.lines.is_empty()
+                        })
+                    {
+                        if let Some(h) = self.panel {
+                            let _ = h.update(cx, |p, _, cx| p.confirm(cx));
+                        }
+                    } else if start.elapsed() >= Duration::from_secs(15) {
+                        if let Some(h) = self.panel {
+                            let _ = h.update(cx, |p, _, cx| p.restore(cx));
+                        }
+                        let _ = self.command("stop");
+                        self.idle(cx);
+                    }
+                }
                 if self.menu.mode == Some(Mode::Ask)
                     && !self.menu.finishing
                     && self
@@ -838,6 +882,8 @@ pub fn run(listen: bool) -> Result<()> {
         began: None,
         fade: None,
         warned: false,
+        automatic: None,
+        auto_final: None,
         released: None,
     };
     voice.sync();

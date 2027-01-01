@@ -20,6 +20,7 @@ pub(super) struct Hub {
     pub chats: Vec<Chat>,
     pub picker: Option<Picker>,
     pub notify: bool,
+    pub listen: bool,
     pub history: Option<Value>,
     serial: u64,
 }
@@ -243,6 +244,7 @@ impl Hub {
         if ids.is_empty() {
             return Route::Message("해당하는 항목이 없습니다.".into());
         }
+        self.listen = true;
         self.picker = Some(Picker {
             ids,
             approvals,
@@ -253,9 +255,26 @@ impl Hub {
     }
     pub fn route(&mut self, q: &str) -> Route {
         let cmd = normalized(q);
+        self.listen = false;
+        if matches!(
+            cmd.as_str(),
+            "조용히해줘" | "음소거" | "음소거해제" | "다시말해줘"
+        ) {
+            let muted = matches!(cmd.as_str(), "조용히해줘" | "음소거");
+            super::speech::mute(muted);
+            return Route::Message(
+                if muted {
+                    "음소거했습니다."
+                } else {
+                    "음성 답변을 켰습니다."
+                }
+                .into(),
+            );
+        }
         match cmd.as_str() {
             "새대화" | "새대화시작" | "새채팅시작해줘" => {
                 self.switch(String::new());
+                self.listen = true;
                 return Route::Message("새 대화 · 질문을 말씀해 주세요.".into());
             }
             "이전대화목록" | "이전대화목록보여줘" => return self.pick(false),
@@ -306,6 +325,7 @@ impl Hub {
                 } else {
                     (p.page + 1).min((p.ids.len() - 1) / 5)
                 };
+                self.listen = true;
                 return self.list();
             }
             let Some((i, tail)) = selection(q) else {
@@ -363,6 +383,7 @@ impl Chat {
     }
 }
 pub fn reset() {
+    super::speech::cancel();
     HUB.with_borrow_mut(|h| *h = Hub::default())
 }
 pub fn resume(data: Value) {
@@ -432,6 +453,11 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         let Some(q) = c.pending.pop_front() else {
                             break;
                         };
+                        let (a, speech, wait) = super::speech::split(&a);
+                        if focus && idle && c.pending.is_empty() {
+                            super::speech::speak(speech);
+                            h.listen = wait;
+                        }
                         h.serial += 1;
                         c.touched = h.serial;
                         archive::record("ai", &c.id, &q, &a);

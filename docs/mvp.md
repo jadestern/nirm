@@ -310,3 +310,5 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 ### 대화 격리 및 보관 검증
 - `cargo test --locked --release ask::threads`로 현재 대화 선택, 번호 고정, 승인 만료와 재사용 방지, 순차·병렬 작업과 컨텍스트 경계를 확인한다.
 - `QT_QPA_PLATFORM=offscreen /usr/bin/python tests/test_archive.py`로 임시 디렉터리의 보관 기간, 접근 모드, 수정과 등록 기준, 탭을 확인한다.
+
+`cargo test --release --locked ask::speech`로 TTS 요약과 A2UI 본문 분리, 잘못된 메타데이터의 자동 수음 차단을 확인한다. 실제 발화 시험에서는 오디오 재생 중 마이크 표시가 꺼지고 수음 시 재생이 정지하는지 확인한다.

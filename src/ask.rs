@@ -7,6 +7,7 @@ mod inline;
 mod motion;
 mod progress;
 mod reading;
+pub(crate) mod speech;
 mod threads;
 use agent::Update;
 use gpui::{
@@ -53,6 +54,7 @@ pub struct Panel {
     focus: FocusHandle,
     phase: Phase,
     draft: String,
+    prompt: String,
     bullets: Option<bool>,
     scroll: ScrollHandle,
     question: String,
@@ -113,6 +115,7 @@ impl Panel {
                         composing: None,
                         changed: Instant::now(),
                         draft: String::new(),
+                        prompt: String::new(),
                         bullets: None,
                         scroll: ScrollHandle::new(),
                         question: String::new(),
@@ -136,6 +139,11 @@ impl Panel {
         if self.closing() {
             return;
         }
+        speech::cancel();
+        HUB.with_borrow_mut(|h| {
+            h.listen = false;
+            h.picker = None;
+        });
         self.bound = None;
         self.clock = None;
         self.approval = None;
@@ -158,6 +166,7 @@ impl Panel {
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
+        HUB.with_borrow_mut(|h| h.listen = false);
         self.bound = None;
         self.approval = None;
         self.previous = if self.phase == Phase::Answer {
@@ -167,6 +176,7 @@ impl Panel {
         };
         self.progress = Progress::default();
         self.draft.clear();
+        self.prompt.clear();
         self.bullets = None;
         self.question.clear();
         self.inline = None;
@@ -208,6 +218,7 @@ impl Panel {
         if self.closing() {
             return;
         }
+        self.prompt.clear();
         let confirmed = self.confirmed();
         self.draft = text;
         self.format(cx);
@@ -215,6 +226,29 @@ impl Panel {
         if confirmed {
             self.submit(cx);
         }
+    }
+    pub fn follow(&mut self, cx: &mut Context<Self>) {
+        let prompt = if self.surface.is_some() {
+            "답변을 기다리고 있어요".to_owned()
+        } else {
+            self.answer.clone()
+        };
+        self.listen(cx);
+        self.prompt = prompt;
+    }
+    pub fn restore(&mut self, cx: &mut Context<Self>) {
+        self.prompt.clear();
+        if let Some(prev) = self.previous.take() {
+            prev.restore(self, 0.);
+        }
+        HUB.with_borrow_mut(|h| h.picker = None);
+        cx.notify();
+    }
+    pub fn automatic(&self) -> bool {
+        !self.closing()
+            && self.phase == Phase::Answer
+            && !speech::busy()
+            && HUB.with_borrow_mut(|h| std::mem::take(&mut h.listen))
     }
     pub fn tap(&mut self, cx: &mut Context<Self>) -> bool {
         match self.phase {
@@ -388,6 +422,9 @@ impl Render for Panel {
                 .map_or("Codex", threads::Chat::name)
         });
         let (status, hint) = match self.phase {
+            Phase::Listening if !self.prompt.is_empty() => {
+                ("답변 듣는 중", "말을 마치면 자동 전송 · 15초 후 종료")
+            }
             Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
             Phase::Finishing => ("질문 정리 중", "마지막 문장을 확인하고 있어요"),
             Phase::Preview => ("질문 확인", "오른쪽 Ctrl 짧게 · 전송"),
@@ -445,7 +482,7 @@ impl Render for Panel {
             .min(view.width.into());
         let cap = (f32::from(view.height) - ink::TRAVEL).max(1.);
         let measured = reading::content_height(&self.scroll);
-        let desired = if answer {
+        let desired = if answer || !self.prompt.is_empty() {
             (measured + ink::HEADER + ink::FOOTER + 22.).max(204.)
         } else if busy {
             (measured + 124.).clamp(240., 420.)
@@ -517,6 +554,14 @@ impl Render for Panel {
         } else {
             self.question.clone()
         };
+        if !self.prompt.is_empty() {
+            body = body.child(
+                div()
+                    .type_style(ink::LABEL)
+                    .text_color(rgb(MUTED))
+                    .child(self.prompt.clone()),
+            );
+        }
         let writing = working && !self.progress.preview.is_empty();
         if showing_result {
             body = body.child(
