@@ -11,7 +11,7 @@ use gpui::{
 use std::time::{Duration, Instant};
 
 pub const DONE_HOLD: Duration = Duration::from_millis(300);
-pub const DONE_END: Duration = Duration::from_millis(450);
+pub const DONE_END: Duration = DONE_HOLD.saturating_add(ink::EXIT);
 
 fn exit_progress(age: Duration, reduced: bool) -> f32 {
     if age >= DONE_END {
@@ -21,7 +21,7 @@ fn exit_progress(age: Duration, reduced: bool) -> f32 {
         return 0.;
     }
     let progress = (age - DONE_HOLD).as_secs_f32() / (DONE_END - DONE_HOLD).as_secs_f32();
-    sample(CLOSE, progress * (CLOSE.len() - 1) as f32 / FPS)
+    sample(LEAVE, progress * ink::EXIT.as_secs_f32())
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -47,6 +47,7 @@ impl Stage {
     }
 }
 pub struct Caption {
+    departure: ink::Departure,
     push: bool,
     stage: Stage,
     text: String,
@@ -62,6 +63,9 @@ pub struct Caption {
     reduced: bool,
 }
 impl Caption {
+    pub fn dismiss(&mut self, win: &mut Window, cx: &mut Context<Self>) {
+        self.departure.begin(self.reduced, win, cx);
+    }
     pub fn open(cx: &mut App, push: bool) -> Task<anyhow::Result<WindowHandle<Self>>> {
         let bounds = Bounds::centered(
             None,
@@ -87,7 +91,7 @@ impl Caption {
                     namespace: "stt-caption".into(),
                     anchor: Anchor::BOTTOM,
                     exclusive_zone: Some(px(0.)),
-                    margin: Some((px(0.), px(0.), px(ink::BOTTOM - 12.), px(0.))),
+                    margin: Some((px(0.), px(0.), px(ink::BOTTOM - ink::TRAVEL), px(0.))),
                     keyboard_interactivity: KeyboardInteractivity::None,
                     ..Default::default()
                 }),
@@ -97,6 +101,7 @@ impl Caption {
                 window.set_input_region(Some(&[]));
                 let now = Instant::now();
                 cx.new(|_| Self {
+                    departure: Default::default(),
                     push,
                     stage: Stage::Listen,
                     text: String::new(),
@@ -172,7 +177,9 @@ impl Render for Caption {
         let elapsed = now.duration_since(self.changed);
         let age = elapsed.as_secs_f32();
         let closing = self.push && self.stage == Stage::Done;
-        let exit = if closing {
+        let exit = if self.departure.active() {
+            self.departure.progress(now)
+        } else if closing {
             exit_progress(elapsed, self.reduced)
         } else {
             0.
@@ -182,7 +189,8 @@ impl Render for Caption {
             .target(self.lettering.extra_height(), now, self.reduced);
         let working = matches!(self.stage, Stage::Process | Stage::Finish);
         if !self.reduced
-            && (working
+            && (self.departure.active()
+                || working
                 || age < 0.26
                 || (closing && elapsed < DONE_END)
                 || self.resized.elapsed().as_secs_f32() < 0.36
@@ -193,7 +201,17 @@ impl Render for Caption {
             win.request_animation_frame();
         }
         let f = self.extent();
-        let intro = self.progress(ENTER, self.opened);
+        let intro = if self.reduced {
+            1.
+        } else {
+            sample(
+                ENTER,
+                self.departure
+                    .freeze(now)
+                    .duration_since(self.opened)
+                    .as_secs_f32(),
+            )
+        };
         let blocked = self.stage == Stage::Blocked;
         let compact = if blocked { 350. } else { 200. };
         let width = compact + (ink::WIDTH - compact) * f;
@@ -280,7 +298,7 @@ impl Render for Caption {
             .flex_col()
             .items_center()
             .justify_end()
-            .pb(px((3. + intro * 9.) * (1. - exit)))
+            .pb(px(ink::TRAVEL * intro * (1. - exit)))
             .opacity(intro * (1. - exit))
             .child(panel)
     }

@@ -183,14 +183,20 @@ impl Voice {
     }
     fn close_panel(&mut self, cx: &mut AsyncApp) {
         if let Some(h) = self.panel.take() {
-            let _ = h.update(cx, |_, w, _| w.remove_window());
+            let _ = h.update(cx, |v, w, cx| v.dismiss(w, cx));
         }
     }
     async fn tap(&mut self, cx: &mut AsyncApp) {
         // The same live stream is already recording. Never restart it or send its
         // contents through the input method when the key was only tapped.
         if let Some(h) = self.caption.take() {
-            let _ = h.update(cx, |_, w, _| w.remove_window());
+            let _ = h.update(cx, |v, w, cx| v.dismiss(w, cx));
+        }
+        if self
+            .panel
+            .is_some_and(|h| h.read_with(cx, |p, _| p.closing()).unwrap_or(true))
+        {
+            self.panel = None;
         }
         if let Some(h) = self.panel {
             match h.update(cx, |panel, _, cx| panel.tap(cx)) {
@@ -247,7 +253,7 @@ impl Voice {
     }
     fn idle(&mut self, cx: &mut AsyncApp) {
         if let Some(h) = self.caption.take() {
-            let _ = h.update(cx, |_, w, _| w.remove_window());
+            let _ = h.update(cx, |v, w, cx| v.dismiss(w, cx));
         }
         self.released = None;
         self.began = None;
@@ -550,7 +556,13 @@ impl Voice {
             }
             Event::Exit | Event::Stop => {
                 self.listen = false;
-                self.close_panel(cx);
+                // Lock and shutdown must clear sensitive pixels immediately.
+                if let Some(h) = self.panel.take() {
+                    let _ = h.update(cx, |_, w, _| w.remove_window());
+                }
+                if let Some(h) = self.caption.take() {
+                    let _ = h.update(cx, |_, w, _| w.remove_window());
+                }
                 self.cancel(cx);
                 self.clear_recent();
                 if let Some(s) = self.sheet.take() {

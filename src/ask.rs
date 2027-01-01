@@ -30,6 +30,8 @@ enum Phase {
 }
 
 pub struct Panel {
+    departure: ink::Departure,
+    opened: Instant,
     meter: ink::Meter,
     height: ink::Extent,
     region: f32,
@@ -52,12 +54,12 @@ pub struct Panel {
 
 impl Panel {
     pub fn open(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Self>>> {
-        let bounds = Bounds::centered(None, size(px(ink::WIDTH), px(360.)), cx);
+        let bounds = Bounds::centered(None, size(px(ink::WIDTH), px(360. + ink::TRAVEL)), cx);
         let kind = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             WindowKind::LayerShell(LayerShellOptions {
                 namespace: "nirm-ask".into(),
                 anchor: Anchor::BOTTOM,
-                margin: Some((px(0.), px(0.), px(ink::BOTTOM), px(0.))),
+                margin: Some((px(0.), px(0.), px(ink::BOTTOM - ink::TRAVEL), px(0.))),
                 keyboard_interactivity: KeyboardInteractivity::OnDemand,
                 ..Default::default()
             })
@@ -78,6 +80,8 @@ impl Panel {
                     let focus = cx.focus_handle();
                     w.focus(&focus, cx);
                     Self {
+                        departure: Default::default(),
+                        opened: Instant::now(),
                         focus,
                         phase: Phase::Listening,
                         meter: Default::default(),
@@ -101,16 +105,33 @@ impl Panel {
             },
         )
     }
+    pub fn closing(&self) -> bool {
+        self.departure.active()
+    }
+    pub fn dismiss(&mut self, win: &mut Window, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
+        self.session = None;
+        self.clock = None;
+        self.approval = None;
+        win.blur(cx);
+        self.departure.begin(self.reduced, win, cx);
+    }
     pub fn meter(&mut self, rms: f32, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         if !self.reduced && self.phase == Phase::Listening && self.meter.set(rms) {
             cx.notify()
         }
     }
     pub fn expired(&self) -> bool {
-        !matches!(
-            self.phase,
-            Phase::Listening | Phase::Finishing | Phase::Working
-        ) && self.updated.elapsed() >= Duration::from_secs(300)
+        self.closing()
+            || !matches!(
+                self.phase,
+                Phase::Listening | Phase::Finishing | Phase::Working
+            ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
         self.progress = Progress::default();
@@ -129,22 +150,31 @@ impl Panel {
         cx.notify()
     }
     pub fn update_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         if self.phase == Phase::Listening {
             self.draft = text;
             self.format(cx);
         }
     }
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         if self.phase == Phase::Listening {
             self.phase = Phase::Finishing;
             cx.notify();
         }
     }
     pub fn confirmed(&self) -> bool {
-        self.phase == Phase::Finishing
+        !self.closing() && self.phase == Phase::Finishing
     }
     // Only an explicit confirmation may send the drained transcript.
     pub fn complete(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         let confirmed = self.confirmed();
         self.draft = text;
         self.format(cx);
@@ -167,6 +197,9 @@ impl Panel {
         }
     }
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         if self.phase != Phase::Preview || self.question.trim().is_empty() {
             return;
         }
@@ -204,6 +237,9 @@ impl Panel {
     }
 
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         self.updated = Instant::now();
         match update {
             Update::Progress(event) => {
@@ -238,6 +274,9 @@ impl Panel {
         cx.notify();
     }
     fn decide(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
         if let Some(reply) = self.approval.take() {
             self.answer.clear();
             self.phase = Phase::Working;
@@ -265,7 +304,15 @@ impl Render for Panel {
         };
         let title = format!("니름 AI   ·   {status}{suffix}");
         let working = self.phase == Phase::Working;
-        let now = Instant::now();
+        let frame = Instant::now();
+        let now = self.departure.freeze(frame);
+        let intro = if self.reduced {
+            1.
+        } else {
+            ink::sample(ENTER, now.duration_since(self.opened).as_secs_f32())
+        };
+        let opacity = intro * (1. - self.departure.progress(frame));
+        let inset = (ink::TRAVEL * opacity).round();
         if self.shown != self.phase {
             self.shown = self.phase;
             self.changed = now;
@@ -288,15 +335,21 @@ impl Render for Panel {
             .target(desired, now, self.reduced)
             .round()
             .min(360.);
-        if self.region != h {
+        if !self.closing() && self.region != h + inset {
             let view = win.viewport_size();
             win.set_input_region(Some(&[Bounds::new(
-                point(px(0.), view.height - px(h)),
+                point(px(0.), view.height - px(h + inset)),
                 size(view.width, px(h)),
             )]));
-            self.region = h;
+            self.region = h + inset;
         }
-        if !self.reduced && (busy || age < 0.3 || self.height.moving(now) || self.meter.moving()) {
+        if !self.reduced
+            && (self.closing()
+                || busy
+                || age < 0.3
+                || self.height.moving(now)
+                || self.meter.moving())
+        {
             win.request_animation_frame();
         }
         let enter = if self.reduced {
@@ -513,54 +566,61 @@ impl Render for Panel {
                         })),
                 )
         }
-        div().size_full().flex().flex_col().justify_end().child(
-            div()
-                .surface()
-                .w_full()
-                .h(px(h))
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(|_, e: &KeyDownEvent, w, _| {
-                    if e.keystroke.key == "escape" {
-                        w.remove_window()
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .type_style(ink::TITLE)
-                        .px(px(ink::INSET))
-                        .h(px(ink::HEADER))
-                        .flex_shrink_0()
-                        .gap(px(ink::GAP))
-                        .child(icon)
-                        .text_color(rgb(MINT))
-                        .child(title)
-                        .child(div().flex_1())
-                        .when(showing_result || self.phase == Phase::Approval, |bar| {
-                            bar.child(
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .pb(px(inset))
+            .opacity(opacity)
+            .child(
+                div()
+                    .surface()
+                    .w_full()
+                    .h(px(h))
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                        if e.keystroke.key == "escape" {
+                            this.dismiss(w, cx)
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .type_style(ink::TITLE)
+                            .px(px(ink::INSET))
+                            .h(px(ink::HEADER))
+                            .flex_shrink_0()
+                            .gap(px(ink::GAP))
+                            .child(icon)
+                            .text_color(rgb(MINT))
+                            .child(title)
+                            .child(div().flex_1())
+                            .when(showing_result || self.phase == Phase::Approval, |bar| {
+                                bar.child(
+                                    div()
+                                        .mr_3()
+                                        .type_style(ink::LABEL)
+                                        .text_color(rgb(MUTED))
+                                        .child(self.progress.time()),
+                                )
+                            })
+                            .child(
                                 div()
-                                    .mr_3()
-                                    .type_style(ink::LABEL)
+                                    .id("close")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
                                     .text_color(rgb(MUTED))
-                                    .child(self.progress.time()),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("close")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_color(rgb(MUTED))
-                                .child("닫기   ×")
-                                .on_click(|_, w, _| w.remove_window()),
-                        ),
-                )
-                .child(body)
-                .child(footer),
-        )
+                                    .child("닫기   ×")
+                                    .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
+                            ),
+                    )
+                    .child(body)
+                    .child(footer),
+            )
     }
 }
 
@@ -585,6 +645,8 @@ pub fn demo() {
  }).unwrap();
  async_io::Timer::after(std::time::Duration::from_secs(2)).await;
  }
+ let _=h.update(cx,|v,w,cx|v.dismiss(w,cx));
+ async_io::Timer::after(Duration::from_millis(450)).await;
  cx.update(|cx|cx.quit());
  }).detach();
  });

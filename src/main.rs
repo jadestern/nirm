@@ -70,8 +70,7 @@ fn demo() {
                 (Listen, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게", 7),
                 (Listen, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게 자료를 미리 보내 줘.", 7),
                 (Process, "", 4),
-                (Done, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게 자료를 미리 보내 줘.", 14),
-                (Listen, "", 6),
+                (Done, "다음 주 화요일 오후 세 시에 디자인 리뷰를 잡고 팀원들에게 자료를 미리 보내 줘.", 9),
             ];
             for (stage, message, ticks) in previews {
                 let message=preview.preview_text(message);

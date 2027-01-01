@@ -1,7 +1,10 @@
 //! Shared lower overlay design tokens and display-only motion. No audio or agent work here.
 use crate::curves::*;
 use gpui::{prelude::*, *};
-use std::{borrow::Cow, time::Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 pub const PANEL: u32 = 0x141416;
 pub const ACTION: u32 = 0x1d1d21;
@@ -79,7 +82,7 @@ pub trait Ink: Styled + Sized {
             .text_color(rgb(MUTED))
             .border_t_1()
             .border_color(rgb(EDGE))
-            .bg(rgb(ACTION))
+            .bg(rgb(PANEL))
     }
 }
 impl<T: Styled> Ink for T {}
@@ -111,6 +114,43 @@ pub fn sample(track: &[f32], s: f32) -> f32 {
         return track[track.len() - 1];
     }
     track[i] + (track[i + 1] - track[i]) * n.fract()
+}
+
+pub const EXIT: Duration = Duration::from_millis(200);
+pub const TRAVEL: f32 = 16.;
+
+/// Close input immediately. The timer owns only this window, never the next turn.
+#[derive(Default)]
+pub struct Departure(Option<Instant>);
+impl Departure {
+    pub fn active(&self) -> bool {
+        self.0.is_some()
+    }
+    pub fn freeze(&self, now: Instant) -> Instant {
+        self.0.unwrap_or(now)
+    }
+    pub fn progress(&self, now: Instant) -> f32 {
+        self.0.map_or(0., |at| {
+            sample(LEAVE, now.saturating_duration_since(at).as_secs_f32())
+        })
+    }
+    pub fn begin(&mut self, reduced: bool, win: &mut Window, cx: &mut App) {
+        if self.active() {
+            return;
+        }
+        self.0 = Some(Instant::now());
+        if reduced {
+            win.remove_window();
+            return;
+        }
+        win.set_input_region(Some(&[]));
+        win.spawn(cx, async move |cx| {
+            async_io::Timer::after(EXIT).await;
+            let _ = cx.update(|win, _| win.remove_window());
+        })
+        .detach();
+        win.refresh();
+    }
 }
 
 // Retarget from the interpolated size, even when two ASR updates interrupt the spring.
@@ -245,6 +285,21 @@ mod tests {
     use super::{Extent, sample};
     use crate::curves::*;
     use std::time::{Duration, Instant};
+    #[test]
+    fn interrupted_entry_freezes_and_fades_once() {
+        let start = Instant::now();
+        let leave = super::Departure(Some(start));
+        let mut last = 0.;
+        for ms in 0..=250 {
+            let now = start + Duration::from_millis(ms);
+            assert_eq!(leave.freeze(now), start);
+            let v = leave.progress(now);
+            assert!((last..=1.).contains(&v));
+            last = v;
+        }
+        assert_eq!(leave.progress(start + super::EXIT), 1.);
+        assert_eq!(leave.progress(start + super::EXIT / 2), 0.5);
+    }
     #[test]
     fn silence_stops_meter_after_five_samples() {
         let mut meter = super::Meter::default();
