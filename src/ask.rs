@@ -1,16 +1,14 @@
 //! A tap opens a local question preview. No text is sent by the dictation path.
+mod agent;
 mod codex;
+use agent::{Session, Update};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
     prelude::*,
     *,
 };
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -23,6 +21,7 @@ enum Phase {
     Finishing,
     Preview,
     Working,
+    Approval,
     Answer,
     Failed,
 }
@@ -35,15 +34,10 @@ pub struct Panel {
     scroll: ScrollHandle,
     question: String,
     answer: String,
-    previous: Option<(String, String)>,
-    canceled: Arc<AtomicBool>,
+    session: Option<Session>,
+    activity: Option<&'static str>,
+    approval: Option<mpsc::Sender<bool>>,
     updated: Instant,
-}
-
-impl Drop for Panel {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release)
-    }
 }
 
 impl Panel {
@@ -81,8 +75,9 @@ impl Panel {
                         scroll: ScrollHandle::new(),
                         question: String::new(),
                         answer: String::new(),
-                        previous: None,
-                        canceled: Arc::default(),
+                        session: None,
+                        activity: None,
+                        approval: None,
                         updated: Instant::now(),
                     }
                 })
@@ -96,12 +91,7 @@ impl Panel {
         ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
-        if self.phase == Phase::Answer {
-            self.previous = Some((
-                std::mem::take(&mut self.question),
-                std::mem::take(&mut self.answer),
-            ));
-        }
+        self.activity = None;
         self.draft.clear();
         self.bullets = None;
         self.question.clear();
@@ -147,7 +137,7 @@ impl Panel {
                 self.submit(cx);
                 true
             }
-            Phase::Working | Phase::Finishing => true,
+            Phase::Working | Phase::Finishing | Phase::Approval => true,
             _ => {
                 self.listen(cx);
                 false
@@ -161,43 +151,75 @@ impl Panel {
         self.phase = Phase::Working;
         self.updated = Instant::now();
         cx.notify();
-        let query =
-            serde_json::json!({"previous":self.previous,"question":self.question}).to_string();
-        let canceled = self.canceled.clone();
-        let (tx, rx) = async_channel::bounded(1);
-        thread::spawn(move || {
-            let _ = tx.try_send(codex::answer(query, &canceled));
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(reply) = rx.recv().await else { return };
-            let _ = this.update(cx, |panel, cx| {
-                panel.updated = Instant::now();
-                match reply {
-                    Ok(s) => {
-                        panel.phase = Phase::Answer;
-                        panel.answer = s
-                    }
-                    Err(_) => {
-                        panel.phase = Phase::Failed;
-                        panel.answer =
-                            "답변을 받지 못했습니다. Codex 로그인과 연결을 확인해 주세요.".into()
+        if self.session.is_none() {
+            let (session, rx) = Session::open(codex::Codex::default());
+            self.session = Some(session);
+            cx.spawn(async move |this, cx| {
+                while let Ok(update) = rx.recv().await {
+                    if this
+                        .update(cx, |panel, cx| panel.apply(update, cx))
+                        .is_err()
+                    {
+                        break;
                     }
                 }
-                cx.notify()
-            });
-        })
-        .detach();
+            })
+            .detach();
+        }
+        if !self.session.as_ref().unwrap().send(self.question.clone()) {
+            self.apply(Update::Failed, cx);
+        }
+    }
+
+    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
+        self.updated = Instant::now();
+        match update {
+            Update::Activity(name) => self.activity = Some(name),
+            Update::Approval(message, reply) => {
+                self.phase = Phase::Approval;
+                self.answer = message;
+                self.approval = Some(reply);
+                self.scroll.scroll_to_item(1);
+            }
+            Update::Answer(text) => {
+                self.phase = Phase::Answer;
+                self.answer = text;
+                self.scroll.scroll_to_item(1);
+            }
+            Update::Failed => {
+                self.session = None;
+                self.phase = Phase::Failed;
+                self.answer =
+                    "작업 완료를 확인하지 못했습니다. 다시 요청하기 전에 실행 결과를 확인하세요."
+                        .into();
+            }
+        }
+        cx.notify();
+    }
+    fn decide(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if let Some(reply) = self.approval.take() {
+            self.answer.clear();
+            self.phase = Phase::Working;
+            let _ = reply.send(accept);
+            cx.notify();
+        }
     }
 }
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.session.as_ref().map_or("Codex", |s| s.name);
         let (status, hint) = match self.phase {
             Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
             Phase::Finishing => ("질문 정리 중", "마지막 문장을 확인하고 있어요"),
-            Phase::Preview => ("질문 확인", "오른쪽 Ctrl 짧게 · Codex로 전송"),
-            Phase::Working => ("답변 준비 중", "Codex"),
+            Phase::Preview => ("질문 확인", "오른쪽 Ctrl 짧게 · 전송"),
+            Phase::Working => ("작업 중", name),
+            Phase::Approval => ("승인 요청", "이번 요청만 허용할까요?"),
             Phase::Answer => ("답변", "오른쪽 Ctrl 짧게 · 추가 질문"),
             Phase::Failed => ("연결 확인", "오른쪽 Ctrl 짧게 · 새 질문"),
+        };
+        let title = match self.activity {
+            Some(tool) => format!("nirm    ·    {status}    /    {tool}"),
+            None => format!("nirm    ·    {status}"),
         };
         let mut body = div()
             .id("nirm-answer")
@@ -236,6 +258,21 @@ impl Render for Panel {
             .text_size(px(14.))
             .text_color(rgb(MUTED))
             .child(hint);
+        if self.phase == Phase::Approval {
+            for (id, label, accept) in [("deny", "거절", false), ("approve", "한 번 허용", true)]
+            {
+                footer = footer.child(
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(if accept { MINT } else { MUTED }))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.decide(accept, cx))),
+                );
+            }
+        }
         if matches!(self.phase, Phase::Listening | Phase::Preview) {
             let active = self.bullets.unwrap_or(self.question != self.draft);
             footer = footer
@@ -300,7 +337,7 @@ impl Render for Panel {
                     .justify_between()
                     .text_size(px(15.))
                     .text_color(rgb(MINT))
-                    .child(format!("nirm    ·    {status}"))
+                    .child(title)
                     .child(
                         div()
                             .id("close")
