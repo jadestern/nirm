@@ -1,4 +1,5 @@
 //! A tap opens a local question preview. No text is sent by the dictation path.
+mod a2ui;
 mod agent;
 mod codex;
 mod progress;
@@ -34,7 +35,7 @@ pub struct Panel {
     opened: Instant,
     meter: ink::Meter,
     height: ink::Extent,
-    region: f32,
+    region: (f32, f32),
     reduced: bool,
     shown: Phase,
     changed: Instant,
@@ -44,6 +45,7 @@ pub struct Panel {
     bullets: Option<bool>,
     scroll: ScrollHandle,
     question: String,
+    surface: Option<a2ui::Surface>,
     answer: String,
     session: Option<Session>,
     progress: Progress,
@@ -86,7 +88,7 @@ impl Panel {
                         phase: Phase::Listening,
                         meter: Default::default(),
                         height: ink::Extent::new(142.),
-                        region: 0.,
+                        region: (0., 0.),
                         reduced: ink::reduced(),
                         shown: Phase::Listening,
                         changed: Instant::now(),
@@ -94,6 +96,7 @@ impl Panel {
                         bullets: None,
                         scroll: ScrollHandle::new(),
                         question: String::new(),
+                        surface: None,
                         answer: String::new(),
                         session: None,
                         progress: Progress::default(),
@@ -138,6 +141,7 @@ impl Panel {
         self.draft.clear();
         self.bullets = None;
         self.question.clear();
+        self.surface = None;
         self.answer.clear();
         self.phase = Phase::Listening;
         self.updated = Instant::now();
@@ -257,6 +261,10 @@ impl Panel {
             }
             Update::Answer(text) => {
                 self.phase = Phase::Answer;
+                self.surface = a2ui::Surface::parse(&text);
+                if self.surface.is_some() {
+                    self.scroll.set_offset(point(px(0.), px(0.)));
+                }
                 self.answer = text;
                 self.clock = None;
                 self.progress.finish();
@@ -278,6 +286,7 @@ impl Panel {
             return;
         }
         if let Some(reply) = self.approval.take() {
+            self.surface = None;
             self.answer.clear();
             self.phase = Phase::Working;
             let _ = reply.send(accept);
@@ -335,13 +344,13 @@ impl Render for Panel {
             .target(desired, now, self.reduced)
             .round()
             .min(360.);
-        if !self.closing() && self.region != h + inset {
+        if !self.closing() && self.region != (h, inset) {
             let view = win.viewport_size();
             win.set_input_region(Some(&[Bounds::new(
                 point(px(0.), view.height - px(h + inset)),
                 size(view.width, px(h)),
             )]));
-            self.region = h + inset;
+            self.region = (h, inset);
         }
         if !self.reduced
             && (self.closing()
@@ -464,7 +473,9 @@ impl Render for Panel {
             }
             body = body.child(list);
         }
-        let visible = if writing {
+        let visible: &str = if writing && a2ui::pending(&self.progress.preview) {
+            "카드를 구성하고 있어요…"
+        } else if writing {
             &self.progress.preview
         } else {
             &self.answer
@@ -476,10 +487,38 @@ impl Render for Panel {
                     .pt_2()
                     .border_t_1()
                     .border_color(rgb(ink::EDGE))
-                    .child(visible.clone()),
+                    .child(match &self.surface {
+                        Some(surface) if !surface.raw && self.phase == Phase::Answer => {
+                            surface.view("root", cx)
+                        }
+                        _ => div().child(visible.to_owned()).into_any_element(),
+                    }),
             )
         }
         let mut footer = div().actions().child(hint);
+        if let Some(surface) = &self.surface
+            && !self.progress.expanded
+            && self.phase == Phase::Answer
+        {
+            footer = footer.child(
+                div()
+                    .id("toggle-source")
+                    .cursor_pointer()
+                    .text_color(rgb(MINT))
+                    .child(if surface.raw {
+                        "카드 보기"
+                    } else {
+                        "원문 보기"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(ui) = &mut this.surface {
+                            ui.raw = !ui.raw;
+                            this.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         if matches!(self.phase, Phase::Answer | Phase::Failed) && self.progress.count > 0 {
             let label = if self.progress.expanded {
                 "답변으로".to_string()
@@ -633,7 +672,7 @@ pub fn demo() {
  let task=Panel::open(cx);
  cx.spawn(async move|cx|{
  let h=task.await.unwrap();
- for frame in 0..4 {
+ for frame in 0..5 {
  h.update(cx,|v,_,cx|match frame {
  0=>v.update_text("오늘 회의에서 정한 다음 작업을 정리해 줘.".into(),cx),
  1=>{v.phase=Phase::Working;v.progress.begin();v.apply(Update::Progress(progress::Event::Accepted),cx);
@@ -641,7 +680,8 @@ pub fn demo() {
  v.apply(Update::Progress(progress::Event::Tool{id:id.into(),label,detail:detail.into(),done,failed:false}),cx);}
  },
  2=>v.apply(Update::Answer("금요일 배포 전까지 세 가지 작업이 남았어요.\n\n1. 로그인 화면의 오류 문구 수정\n2. 모바일에서 글자 크기와 줄바꿈 확인\n3. 수정본을 팀에 공유하고 검토 요청".into()),cx),
- _=>v.apply(Update::Approval("회의록에 작업 목록을 추가합니다.".into(),mpsc::channel().0),cx)
+ 3=>v.apply(Update::Approval("회의록에 작업 목록을 추가합니다.".into(),mpsc::channel().0),cx),
+ _=>{v.approval=None;v.apply(Update::Answer(a2ui::example()),cx);}
  }).unwrap();
  async_io::Timer::after(std::time::Duration::from_secs(2)).await;
  }
