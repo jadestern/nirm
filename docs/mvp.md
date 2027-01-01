@@ -312,3 +312,5 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 - `QT_QPA_PLATFORM=offscreen /usr/bin/python tests/test_archive.py`로 임시 디렉터리의 보관 기간, 접근 모드, 수정과 등록 기준, 탭을 확인한다.
 
 `cargo test --release --locked ask::speech`로 TTS 요약과 A2UI 본문 분리, 잘못된 메타데이터의 자동 수음 차단을 확인한다. 실제 발화 시험에서는 오디오 재생 중 마이크 표시가 꺼지고 수음 시 재생이 정지하는지 확인한다.
+
+`ask::threads::tests::explicit_model_change_and_context`에서 모델 변경 명령과 인용, 일회 전환 뒤 복구, 최근 문답 전달을 외부 요청 없이 확인한다.

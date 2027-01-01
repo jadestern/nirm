@@ -3,6 +3,7 @@ use super::{
     agent::{Session, Update},
     codex::Codex,
     progress::Progress,
+    provider::{Claude, Engine},
 };
 use crate::archive;
 use serde_json::Value;
@@ -41,7 +42,8 @@ pub(super) struct Chat {
     session: Option<(Session, async_channel::Receiver<Update>)>,
     context: VecDeque<(String, String)>,
     usage: Option<(u64, u64)>,
-    pub revision: u64,
+    model: Engine,
+    revert: Option<Engine>,
     pub touched: u64,
 }
 pub(super) enum Route {
@@ -88,7 +90,16 @@ fn selection(s: &str) -> Option<(usize, &str)> {
 }
 impl Chat {
     pub fn name(&self) -> &'static str {
-        self.session.as_ref().map_or("Codex", |s| s.0.name)
+        self.session
+            .as_ref()
+            .map_or(self.model.label(), |s| s.0.name)
+    }
+    fn revert_model(&mut self) {
+        if let Some(model) = self.revert.take() {
+            self.model = model;
+            self.session = None;
+            self.usage = None;
+        }
     }
     fn remember(&mut self, q: String, a: String) {
         self.context.push_back((q, a));
@@ -97,7 +108,7 @@ impl Chat {
         }
     }
     fn prompt(&self, q: &str) -> String {
-        if self.session.is_some() || self.context.is_empty() {
+        if (self.session.is_some() && self.model == Engine::Codex) || self.context.is_empty() {
             return q.into();
         }
         let history: Vec<_> = self
@@ -119,12 +130,10 @@ impl Chat {
         if self.pending.len() >= 16 {
             return false;
         }
-        let prompt = self.prompt(&q);
-        let (session, _) = self
-            .session
-            .get_or_insert_with(|| Session::open(Codex::default()));
-        if !session.send(prompt) {
-            self.session = None;
+        if !self.pending.is_empty() && self.revert.is_some() {
+            return false;
+        }
+        if (self.pending.is_empty() || self.model == Engine::Codex) && !self.dispatch(&q) {
             return false;
         }
         if self.pending.is_empty() {
@@ -135,13 +144,25 @@ impl Chat {
         self.pending.push_back(q);
         true
     }
+    fn dispatch(&mut self, q: &str) -> bool {
+        let prompt = self.prompt(q);
+        let (session, _) = self.session.get_or_insert_with(|| match self.model {
+            Engine::Codex => Session::open(Codex::default()),
+            Engine::Claude => Session::open(Claude),
+        });
+        if !session.send(prompt) {
+            self.session = None;
+            return false;
+        }
+        true
+    }
     fn stop(&mut self) {
         self.waiting = None;
         self.session = None;
         for q in self.pending.drain(..) {
             archive::record("failed", &self.id, &q, "중단 요청");
         }
-        self.revision += 1;
+        self.revert_model();
     }
     fn release_idle(&mut self) {
         if self.pending.is_empty()
@@ -271,6 +292,66 @@ impl Hub {
                 .into(),
             );
         }
+        if self.picker.is_none() {
+            let model = match cmd.as_str() {
+                "클로드로바꿔줘" | "클로드로전환" => Some(Engine::Claude),
+                "코덱스로바꿔줘" | "코덱스로전환" => Some(Engine::Codex),
+                "기본모델로돌아가자" => Some(Engine::configured()),
+                _ => None,
+            };
+            let once = [
+                ("이번만 클로드로 ", Engine::Claude),
+                ("이번만 코덱스로 ", Engine::Codex),
+            ]
+            .into_iter()
+            .find_map(|(p, m)| {
+                q.strip_prefix(p)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| (m, s))
+            });
+            if let Some(model) = model.or_else(|| once.map(|x| x.0)) {
+                let c = self.current();
+                if !c.pending.is_empty() {
+                    return Route::Message("작업이 끝나면 모델을 전환할 수 있습니다.".into());
+                }
+                c.session = None;
+                c.usage = None;
+                c.revert = once.map(|_| c.model);
+                c.model = model;
+                if let Some((_, q)) = once {
+                    return Route::Send(q.into());
+                }
+                return Route::Message(format!(
+                    "{} · 다음 요청에 최근 대화 맥락을 함께 보냅니다.",
+                    model.label()
+                ));
+            }
+            if let Some(rest) = q
+                .strip_prefix("두 모델에게 동시에 ")
+                .filter(|s| !s.trim().is_empty())
+            {
+                let current = self.current();
+                let model = current.model;
+                let context = current.context.clone();
+                let previous = self.active.clone();
+                self.switch(String::new());
+                self.touch();
+                let extra = self.current();
+                extra.model = if model == Engine::Claude {
+                    Engine::Codex
+                } else {
+                    Engine::Claude
+                };
+                extra.context = context;
+                let ok = extra.submit(rest.into());
+                self.switch(previous);
+                return if ok {
+                    Route::Send(rest.into())
+                } else {
+                    Route::Message("병렬 요청에 실패했습니다.".into())
+                };
+            }
+        }
         match cmd.as_str() {
             "새대화" | "새대화시작" | "새채팅시작해줘" => {
                 self.switch(String::new());
@@ -394,6 +475,7 @@ pub fn resume(data: Value) {
         if !h.chats.iter().any(|c| c.id == id) {
             let mut c = Chat {
                 id: id.into(),
+                model: Engine::configured(),
                 ..Default::default()
             };
             if let Some(turns) = data[2].as_array() {
@@ -463,16 +545,23 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         archive::record("ai", &c.id, &q, &a);
                         c.remember(q, a.clone());
                         c.answer = a;
+                        c.revert_model();
                         c.progress.finish();
                         if let Some(next) = c.pending.front() {
-                            c.question = next.clone();
+                            let q = next.clone();
+                            c.question = q.clone();
                             c.progress.begin();
+                            if c.model == Engine::Claude && !c.dispatch(&q) {
+                                c.stop();
+                                c.answer = "연결을 확인해 주세요.".into();
+                            }
                         } else if !focus {
                             h.notify = true;
                         }
                     }
                     Update::Failed => {
                         c.session = None;
+                        c.revert_model();
                         c.waiting = None;
                         for q in c.pending.drain(..) {
                             archive::record("failed", &c.id, &q, "완료 미확인");
@@ -549,6 +638,18 @@ mod tests {
         h.route("1번 승인해 줘.");
         assert_eq!(rx.try_recv(), Ok(true));
         assert!(h.current().waiting.is_none());
+    }
+    #[test]
+    fn explicit_model_change_and_context() {
+        let mut h = sample();
+        h.current().remember("목표".into(), "결정".into());
+        assert!(matches!(h.route("클로드로 바꿔줘 라고 말해"), Route::Pass));
+        h.route("클로드로 바꿔 줘");
+        assert_eq!(h.current().model, Engine::Claude);
+        assert!(h.current().prompt("다음").contains("결정"));
+        assert!(matches!(h.route("이번만 코덱스로 확인"),Route::Send(s) if s=="확인"));
+        h.current().revert_model();
+        assert_eq!(h.current().model, Engine::Claude);
     }
     #[test]
     fn expiry_and_restore() {

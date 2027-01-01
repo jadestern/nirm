@@ -6,6 +6,7 @@ mod codex;
 mod inline;
 mod motion;
 mod progress;
+mod provider;
 mod reading;
 pub(crate) mod speech;
 mod threads;
