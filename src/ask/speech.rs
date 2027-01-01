@@ -39,6 +39,9 @@ pub fn display(raw: &str) -> &str {
     } else {
         raw
     };
+    if body.trim_start().starts_with("<nirm>") || "<nirm>".starts_with(body.trim_start()) {
+        return "";
+    }
     let body = body.split("\n<nirm>").next().unwrap_or("");
     if let Some((text, tail)) = body.rsplit_once('\n')
         && "<nirm>".starts_with(tail)
@@ -91,7 +94,7 @@ pub fn split(raw: &str) -> (String, String, bool) {
     {
         return (body.trim_end().to_string(), s.to_string(), wait);
     }
-    let text = raw.split("\n<nirm>").next().unwrap_or("").trim();
+    let text = display(raw).trim();
     let s = if text.contains("```") {
         "답변을 확인해 주세요.".into()
     } else {
@@ -237,4 +240,20 @@ fn speech_only_after_a_valid_lead() {
         ("일정을 정해 주세요.".into(), "언제 갈까요?".into(), true)
     );
     assert_eq!(split("<say>안내</say>\n본문\n<nirm>{bad").0, "본문");
+}
+
+#[test]
+fn summary_without_a_display_body_hides_streamed_metadata() {
+    let lead = "<say>분홍색이에요.</say>\n";
+    for tail in [
+        "<n",
+        "<nirm>",
+        "<nirm>{",
+        r#"<nirm>{"wait":false,"handoff":"내부 요약"}</nirm>"#,
+    ] {
+        let raw = format!("{lead}{tail}");
+        assert_eq!(display(&raw), "");
+        assert_eq!(split(&raw).0, "분홍색이에요.");
+        assert_eq!(split(tail).1, "");
+    }
 }
