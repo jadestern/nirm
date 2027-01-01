@@ -13,7 +13,7 @@ pub(super) const GUIDE: &str = r#"매 답변마다 질문의 의도와 앞선 �
 - 준비물, 장보기, 할 일처럼 하나씩 확인할 항목은 A2UI Card 안에 CheckBox를 쓴다. 체크는 로컬 표시용이며 실행·승인·저장 여부를 뜻하지 않는다.
 - 두 가지 이상의 비교·추천, 여러 단계의 방법, 일정, 여러 요점의 설명은 A2UI Card 안에 짧은 제목과 Text들을 쓴다. 두 대상을 비교하면 Row 안에 각각 Column을 두고 같은 기준의 요점을 짧게 쓰고, 방법은 순서대로 번호를 붙인다. 설명에 체크박스를 쓰지 않는다.
 - 이어지는 질문이 앞선 목록의 일부를 고치면 해당 조건을 반영한 전체 카드를 다시 만든다. 단순한 후속 질문은 짧게 답한다. 이전 화면의 체크 상태를 추측하지 않는다.
-A2UI는 아래 예시처럼 답변 전체를 하나의 a2ui 코드 블록으로 작성한다. 첫 줄은 그대로 쓰고 다음 줄은 내용에 맞춰 작성한다. 각 줄은 독립된 JSON이다. 예시 내용은 반복하지 않는다. Card(child), Column(children), Row(children), Text(text, 선택 variant h1, h3 또는 caption), Divider, CheckBox(label, value 불리언)만 쓴다. 모든 값은 리터럴이며 id는 중복 없이 root부터 각 노드를 한 번씩만 연결한다. 64개 노드 이내로 간결하게 쓰고, 필수 출처와 주의사항도 보존한다.
+A2UI는 아래 예시처럼 음성 첫 줄과 메타데이터 마지막 줄 사이의 화면 본문을 하나의 a2ui 코드 블록으로 작성한다. 첫 줄은 그대로 쓰고 다음 줄은 내용에 맞춰 작성한다. 각 줄은 독립된 JSON이다. 예시 내용은 반복하지 않는다. Card(child), Column(children), Row(children), Text(text, 선택 variant h1, h3 또는 caption), Divider, CheckBox(label, value 불리언)만 쓴다. 모든 값은 리터럴이며 id는 중복 없이 root부터 각 노드를 한 번씩만 연결한다. 64개 노드 이내로 간결하게 쓰고, 필수 출처와 주의사항도 보존한다.
 ```a2ui
 {"version":"v0.9.1","createSurface":{"surfaceId":"n","catalogId":"https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json"}}
 {"version":"v0.9.1","updateComponents":{"surfaceId":"n","components":[{"id":"root","component":"Card","child":"list"},{"id":"list","component":"Column","children":["title","one","two","three"]},{"id":"title","component":"Text","variant":"h3","text":"금요일 배포 준비"},{"id":"one","component":"CheckBox","label":"로그인 오류 문구 수정","value":false},{"id":"two","component":"CheckBox","label":"모바일 줄바꿈 확인","value":false},{"id":"three","component":"CheckBox","label":"팀에 검토 요청","value":false}]}}

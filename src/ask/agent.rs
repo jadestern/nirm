@@ -46,12 +46,14 @@ impl Sink {
     pub fn progress(&self, event: super::progress::Event) -> Result<()> {
         self.check()?;
         self.tx.send_blocking(Update::Progress(event))?;
+        super::wake();
         Ok(())
     }
     pub fn approve(&self, description: String) -> Result<bool> {
         self.check()?;
         let (tx, rx) = mpsc::channel();
         self.tx.send_blocking(Update::Approval(description, tx))?;
+        super::wake();
         loop {
             self.check()?;
             match rx.recv_timeout(Duration::from_millis(100)) {
@@ -101,12 +103,14 @@ impl Session {
                 }
                 let Ok(text) = agent.ask(&question, &sink) else {
                     let _ = sink.tx.send_blocking(Update::Failed);
+                    super::wake();
                     break;
                 };
                 sink.image = None;
                 if sink.tx.send_blocking(Update::Answer(text)).is_err() {
                     break;
                 }
+                super::wake();
             }
         });
         (session, updates)

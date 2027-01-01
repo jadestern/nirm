@@ -85,34 +85,64 @@ class Speech(unittest.TestCase):
                 local.assert_called_once()
                 self.assertTrue(job.with_suffix(".failed").exists())
 
-    def test_empty_prefetch_falls_back_without_reauth(self):
-        job, config = self.cloud_job()
+    def test_reuse_and_expiration(self):
+        with (
+            patch.object(speech, "access_token", side_effect=["a", "b"]) as auth,
+            patch.object(speech.http.client, "HTTPSConnection") as conn,
+            patch.object(speech.time, "monotonic", return_value=10) as clock,
+            patch.object(speech, "collect"),
+        ):
+            session = speech.VertexSession()
+            session.prepare()
+            conn.return_value.getresponse.return_value.status = 200
+            for text in ["안녕하세요", "다음 화면입니다"]:
+                speech.vertex(text, {"project": "testing"}, session=session)
+            auth.assert_called_once()
+            conn.assert_called_once()
+            self.assertEqual(conn.return_value.request.call_count, 2)
+            clock.return_value = 191
+            session.prepare()
+            self.assertEqual(session.token, "b")
+            session.reset()
+            self.assertFalse(session.token)
+            conn.return_value.close.assert_called_once()
+
+    def test_stream_protocol(self):
+        _, config = self.cloud_job()
+        lines = ["warm", '"비밀번호"', '"내용"', '"재시도"']
+        out = speech.io.StringIO()
         with (
             patch.object(speech, "CONFIG", config),
-            patch.dict(speech.os.environ, {"NIRM_LOCAL_TTS": "", "NIRM_TTS_PIPE": "1"}),
-            patch.object(speech.sys, "stdin", speech.io.StringIO("")),
-            patch.object(speech, "access_token") as auth,
-            patch.object(speech, "synthesize") as local,
+            patch.dict(speech.os.environ, {"NIRM_LOCAL_TTS": ""}),
+            patch.object(speech.sys, "stdin", speech.io.StringIO(chr(10).join(lines))),
+            patch.object(speech.sys, "stdout", out),
+            patch.object(speech, "VertexSession") as session,
+            patch.object(speech, "vertex", side_effect=[TimeoutError(), None]) as v,
+            patch.object(speech.signal, "signal"),
         ):
-            self.assertEqual(speech.render(job), "phonon")
-            local.assert_called_once()
-            auth.assert_not_called()
+            session.return_value.token = ""
+            speech.serve()
+            session.return_value.prepare.assert_called_once()
+            session.return_value.reset.assert_called_once()
+            self.assertEqual(v.call_count, 2)
+            self.assertEqual(out.getvalue().splitlines(), ["local", "failed", "done"])
 
-    def test_prefetch_reuses_only_one_pipe(self):
+    def test_failed_warmup_never_retries_auth_on_the_voice_path(self):
+        _, config = self.cloud_job()
+        out = speech.io.StringIO()
         with (
-            patch.dict(speech.os.environ, {"NIRM_TTS_PIPE": "1"}),
-            patch.object(speech.sys, "stdin", speech.io.StringIO("example\n")),
-            patch.object(speech, "access_token") as auth,
-            patch.object(speech.http.client, "HTTPSConnection") as conn,
+            patch.object(speech, "CONFIG", config),
+            patch.dict(speech.os.environ, {"NIRM_LOCAL_TTS": ""}),
+            patch.object(
+                speech.sys, "stdin", speech.io.StringIO('warm\nwarm\n"음성"\n')
+            ),
+            patch.object(speech.sys, "stdout", out),
+            patch.object(speech, "access_token", side_effect=TimeoutError()) as auth,
+            patch.object(speech.signal, "signal"),
         ):
-            conn.return_value.getresponse.return_value.status = 401
-            with self.assertRaises(ValueError):
-                speech.vertex("내용", {"project": "testing"})
-            auth.assert_not_called()
-            self.assertEqual(
-                conn.return_value.request.call_args.args[3]["Authorization"],
-                "Bearer example",
-            )
+            speech.serve()
+            auth.assert_called_once()
+            self.assertEqual(out.getvalue().splitlines(), ["failed"])
 
     def test_status(self):
         for status in [401, 403, 429, 500, 503]:
@@ -176,6 +206,20 @@ class Speech(unittest.TestCase):
                 ]
             }
         }
+        blocks = []
+        with self.assertRaises(ValueError):
+            speech.collect([event(sound)], blocks.append)
+        self.assertFalse(blocks)
+
+        def packets():
+            yield event(sound)
+            yield event(sound)
+            self.assertEqual(blocks, [bytes(12000)])
+            yield event(sound)
+            yield event({"finishReason": "STOP"})
+
+        speech.collect(packets(), blocks.append)
+        self.assertEqual(b"".join(blocks), bytes(18000))
         for events in [
             [],
             [event(sound)],

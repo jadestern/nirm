@@ -817,6 +817,7 @@ impl Voice {
 
 pub fn run(listen: bool) -> Result<()> {
     let (tx, rx) = async_channel::unbounded();
+    crate::ask::install_wake(tx.clone());
     let status = Status::default();
     let bus = desktop::connect(tx.clone(), status.clone())?;
     usage::start();

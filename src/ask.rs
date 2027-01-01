@@ -144,6 +144,7 @@ impl Panel {
         }
         speech::cancel();
         HUB.with_borrow_mut(|h| {
+            h.recent = None;
             h.listen = false;
             h.picker = None;
             h.garden = Default::default();
@@ -173,6 +174,7 @@ impl Panel {
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
         HUB.with_borrow_mut(|h| {
+            h.recent = None;
             h.listen = false;
             h.guide = None;
         });
@@ -215,6 +217,7 @@ impl Panel {
             return;
         }
         if self.phase == Phase::Listening {
+            HUB.with_borrow_mut(|h| h.prepare_list(&self.question));
             self.phase = Phase::Finishing;
             cx.notify();
         }
@@ -475,7 +478,7 @@ impl Render for Panel {
             self.changed = now;
         }
         let age = now.duration_since(self.changed).as_secs_f32();
-        let composing = working && a2ui::pending(&self.progress.preview);
+        let composing = working && a2ui::pending(speech::display(&self.progress.preview));
         if composing {
             self.composing.get_or_insert(now);
         } else {
@@ -586,7 +589,7 @@ impl Render for Panel {
                     .child(self.prompt.clone()),
             );
         }
-        let writing = working && !self.progress.preview.is_empty();
+        let writing = working && !speech::display(&self.progress.preview).is_empty();
         if showing_result {
             body = body.child(
                 div()
@@ -683,7 +686,7 @@ impl Render for Panel {
             );
             ""
         } else if writing {
-            self.progress.preview.split("\n<nirm>").next().unwrap_or("")
+            speech::display(&self.progress.preview)
         } else {
             &self.answer
         };
@@ -913,4 +916,25 @@ pub fn demo() {
  cx.update(|cx|cx.quit());
  }).detach();
  });
+}
+
+// Coalesce worker events without increasing idle polling or touching the audio worker.
+static WAKE: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+pub fn install_wake(tx: async_channel::Sender<crate::app::Event>) {
+    let (notify, rx) = std::sync::mpsc::sync_channel(1);
+    if WAKE.set(notify).is_ok() {
+        std::thread::spawn(move || {
+            while rx.recv().is_ok() {
+                if tx.try_send(crate::app::Event::Tick).is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        });
+    }
+}
+fn wake() {
+    if let Some(tx) = WAKE.get() {
+        let _ = tx.try_send(());
+    }
 }

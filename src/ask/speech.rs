@@ -9,7 +9,44 @@ use std::{
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicU64 = AtomicU64::new(0);
-pub const GUIDE: &str = "화면 답변 끝에 별도 한 줄로 <nirm>{\"say\":\"곁에서 돕는 비서처럼 부드러운 존댓말로 한두 문장\",\"wait\":false}</nirm>를 붙인다. A2UI 코드 블록 밖에 쓴다. say는 글을 낭독하지 말고 상대의 말에 자연스럽게 반응한다. 결론을 먼저 말하고 필요하면 살짝 쉬어서 다음 행동 하나만 짚는다. 매번 똑같은 인사나 추임새는 생략한다. 숫자와 단위는 한국어로 읽기 쉽게 풀어 쓴다. 사용자가 지금 답해야만 진행할 수 있는 직접 질문인 경우에만 wait를 true로 지정한다. 권유나 선택적인 제안, 승인 요청, 화면에서 인용한 질문은 false다. say에는 인증 정보, 코드, URL을 넣지 않는다. 목표와 확정된 결정, 진행 상황과 남은 과제를 요약한 handoff 문자열도 500자 이내로 JSON에 포함한다. 지속적으로 유용한 비민감 선호가 새로 확인된 경우만 suggestion 키에 한 단어 제목과 내용으로 기록을 제안한다. 저장하지 말라는 요청을 따르고 저장했다고 주장하지 않는다.";
+pub const GUIDE: &str = r#"최종 답변은 아래 순서를 지킨다. 화면 형식과 관계없이 첫 줄과 마지막 줄은 필수이며 코드 블록 밖에 쓴다.
+<say>확인된 결론을 바로 말하는 짧고 자연스러운 한국어 존댓말 한두 문장</say>
+화면용 본문(일반 텍스트 또는 a2ui 블록 하나)
+<nirm>{"wait":false,"handoff":"목표·결정·진행 상황·남은 일"}</nirm>
+첫 줄은 필요한 조회와 검증을 끝낸 뒤에만 쓴다. 첫 줄 즉시 낭독하므로 화면 본문과 일치하게 하고 인사, 서론, 마크다운, 코드, URL, 비밀 정보는 빼라. 숫자와 단위는 읽기 쉽게 쓴다. 도구 실행 중에는 이 형식을 쓰지 않는다. 사용자의 답이 필요한 직접 질문만 wait를 true로 한다. 권유, 승인, 인용은 false다. handoff는 500자 이내로 쓴다. 지속적으로 유용한 비민감 선호가 확인된 경우만 suggestion 키에 한 단어 제목과 내용으로 기록을 제안한다. 저장하지 말라는 요청을 따르고 저장했다고 주장하지 않는다."#;
+
+pub fn lead(raw: &str) -> Option<(&str, &str)> {
+    let (voice, body) = raw
+        .trim_start()
+        .strip_prefix("<say>")?
+        .split_once("</say>")?;
+    let voice = voice.trim();
+    (!voice.is_empty()
+        && voice.chars().count() <= 220
+        && !voice.contains(['<', '>', '`', '\n', '\r'])
+        && !voice.contains("://")
+        && (body.is_empty() || body.starts_with(['\n', '\r'])))
+    .then_some((voice, body.trim_start()))
+}
+pub fn display(raw: &str) -> &str {
+    let text = raw.trim_start();
+    if "<say>".starts_with(text) {
+        return "";
+    }
+    let body = if let Some(rest) = text.strip_prefix("<say>") {
+        rest.split_once("</say>")
+            .map_or("", |(_, s)| s.trim_start())
+    } else {
+        raw
+    };
+    let body = body.split("\n<nirm>").next().unwrap_or("");
+    if let Some((text, tail)) = body.rsplit_once('\n')
+        && "<nirm>".starts_with(tail)
+    {
+        return text.trim_end();
+    }
+    body.trim_end()
+}
 pub fn cancel() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
     BUSY.store(0, Ordering::SeqCst);
@@ -29,6 +66,19 @@ pub fn metadata(raw: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 pub fn split(raw: &str) -> (String, String, bool) {
+    if let Some((voice, body)) = lead(raw) {
+        let body = display(body);
+        return (
+            if body.is_empty() { voice } else { body }.into(),
+            voice.into(),
+            metadata(raw)["wait"] == true,
+        );
+    }
+    let raw = if raw.trim_start().starts_with("<say>") {
+        display(raw)
+    } else {
+        raw
+    };
     if let Some((body, meta)) = raw.trim_end().rsplit_once("\n<nirm>")
         && !body.trim().is_empty()
         && let Some(meta) = meta.strip_suffix("</nirm>")
@@ -77,61 +127,37 @@ fn run(cmd: &mut Command, epoch: u64) -> bool {
 }
 static COOLDOWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
-// The one-use token stays in an anonymous pipe, never in argv, logs or the job file.
-pub type Warmup = std::sync::mpsc::Receiver<std::process::ChildStdout>;
-pub fn prepare() -> Option<Warmup> {
-    if MUTED.load(Ordering::Acquire)
-        || std::env::var_os("NIRM_NO_TTS").is_some()
-        || std::env::var_os("NIRM_LOCAL_TTS").is_some()
-        || COOLDOWN
+mod stream;
+fn enabled() -> bool {
+    !MUTED.load(Ordering::Acquire) && std::env::var_os("NIRM_NO_TTS").is_none()
+}
+fn cloud_available() -> bool {
+    std::env::var_os("NIRM_LOCAL_TTS").is_none()
+        && COOLDOWN
             .lock()
-            .ok()?
-            .is_some_and(|t| t.elapsed().as_secs() < 90)
-    {
+            .is_ok_and(|v| v.is_none_or(|t| t.elapsed().as_secs() >= 90))
+}
+pub fn prepare() {
+    if enabled() && cloud_available() {
+        thread::spawn(stream::warm);
+    }
+}
+fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
+    if cloud && cloud_available() && stream::play(s, epoch) {
+        return Some(());
+    }
+    if EPOCH.load(Ordering::Acquire) != epoch {
         return None;
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        if !std::path::Path::new("config/vertex-tts.local.json").is_file() {
-            return;
-        }
-        if let Ok(mut child) = Command::new("/usr/bin/python")
-            .args(["-I", "-c", include_str!("synthesize.py"), "--prepare"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(out) = child.stdout.take() {
-                let _ = tx.send(out);
-            }
-            let _ = child.wait();
-        }
-    });
-    Some(rx)
-}
-fn play(s: &str, epoch: u64, cloud: bool, warm: Option<Warmup>) -> Option<()> {
     let mut cmd = Command::new("/usr/bin/python");
     cmd.args(["-I", "-c", include_str!("synthesize.py")]);
     let dir = tempfile::tempdir().ok()?;
     let wav = dir.path().join("speech.wav");
     let path = dir.path().join("job.json");
     let voice = std::env::var("NIRM_VOICE").unwrap_or_else(|_| "Yerin".into());
-    let allow = cloud
-        && COOLDOWN
-            .lock()
-            .ok()?
-            .is_none_or(|t| t.elapsed().as_secs() >= 90);
-    let job = json!({"items":[{"voice":voice,"text":s,"wav":wav,"allow_cloud":allow}]});
+    let job = json!({"items":[{"voice":voice,"text":s,"wav":wav}]});
     std::fs::write(&path, job.to_string()).ok()?;
-    cmd.stdin(Stdio::null()).env_remove("NIRM_TTS_PIPE");
-    if allow && let Some(pipe) = warm.and_then(|rx| rx.try_recv().ok()) {
-        cmd.stdin(pipe).env("NIRM_TTS_PIPE", "1");
-    }
-    let produced = run(cmd.arg(&path), epoch);
-    if path.with_extension("failed").is_file() {
-        *COOLDOWN.lock().ok()? = Some(Instant::now())
-    }
+    let produced = run(cmd.stdin(Stdio::null()).arg(&path), epoch);
     if !produced {
         return None;
     }
@@ -158,7 +184,7 @@ fn play(s: &str, epoch: u64, cloud: bool, warm: Option<Warmup>) -> Option<()> {
     )
     .then_some(())
 }
-pub fn speak(s: String, cloud: bool, warm: Option<Warmup>) {
+pub fn speak(s: String, cloud: bool) {
     if s.trim().is_empty()
         || MUTED.load(Ordering::Acquire)
         || std::env::var_os("NIRM_NO_TTS").is_some()
@@ -168,8 +194,9 @@ pub fn speak(s: String, cloud: bool, warm: Option<Warmup>) {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     BUSY.store(epoch, Ordering::Release);
     thread::spawn(move || {
-        let _ = play(&s, epoch, cloud, warm);
+        let _ = play(&s, epoch, cloud);
         let _ = BUSY.compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Relaxed);
+        super::wake();
     });
 }
 #[test]
@@ -186,4 +213,28 @@ fn separate_display_and_speech() {
     ] {
         assert!(!split(s).2);
     }
+}
+
+#[test]
+fn speech_only_after_a_valid_lead() {
+    for fragment in ["<", "<sa", "<say>네", "<say>네</say"] {
+        assert!(lead(fragment).is_none());
+        assert_eq!(display(fragment), "");
+    }
+    for bad in [
+        "<say></say>",
+        "<say>https://example.com</say>",
+        "<say>두\n줄</say>",
+        "<say>코드</say>내용",
+        "본문\n<say>인용</say>",
+    ] {
+        assert!(lead(bad).is_none());
+    }
+    let reply = "<say>언제 갈까요?</say>\n일정을 정해 주세요.\n<nirm>{\"wait\":true}</nirm>";
+    assert_eq!(display(reply), "일정을 정해 주세요.");
+    assert_eq!(
+        split(reply),
+        ("일정을 정해 주세요.".into(), "언제 갈까요?".into(), true)
+    );
+    assert_eq!(split("<say>안내</say>\n본문\n<nirm>{bad").0, "본문");
 }

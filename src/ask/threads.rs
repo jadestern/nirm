@@ -26,6 +26,7 @@ pub(super) struct Hub {
     pub garden: super::garden::Garden,
     pub listen: bool,
     pub history: Option<Value>,
+    pub recent: Option<std::sync::mpsc::Receiver<Vec<Value>>>,
     serial: u64,
 }
 pub(super) struct Picker {
@@ -42,7 +43,7 @@ pub(super) struct Chat {
     pub progress: Progress,
     pub offer: Option<String>,
     viewing: bool,
-    ready: Option<super::speech::Warmup>,
+    spoken: bool,
     handoff: String,
     pub waiting: Option<(u64, String, Sender<bool>, Instant)>,
     pub pending: VecDeque<String>,
@@ -106,7 +107,7 @@ impl Chat {
     fn revert_model(&mut self) {
         if let Some(model) = self.revert.take() {
             self.model = model;
-            self.ready = None;
+            self.spoken = false;
             self.session = None;
             self.usage = None;
         }
@@ -141,7 +142,7 @@ impl Chat {
             if !self.pending.is_empty() {
                 return false;
             }
-            self.ready = None;
+            self.spoken = false;
             self.session = None;
             self.viewing = false;
         }
@@ -168,7 +169,7 @@ impl Chat {
             return false;
         }
         if !self.viewing {
-            self.ready = None;
+            self.spoken = false;
             self.session = None;
             self.viewing = true;
         }
@@ -182,7 +183,8 @@ impl Chat {
         if !session.frame(prompt, image) {
             return false;
         }
-        self.ready = super::speech::prepare();
+        super::speech::cancel();
+        super::speech::prepare();
         self.progress.begin();
         self.answer.clear();
         self.question = q.clone();
@@ -190,13 +192,14 @@ impl Chat {
         true
     }
     fn dispatch(&mut self, q: &str) -> bool {
+        super::speech::prepare();
         let prompt = self.prompt(q);
         let (session, _) = self.session.get_or_insert_with(|| match self.model {
             Engine::Codex => Session::open(Codex::default()),
             Engine::Claude => Session::open(Claude),
         });
         if !session.send(prompt) {
-            self.ready = None;
+            self.spoken = false;
             self.session = None;
             return false;
         }
@@ -205,7 +208,7 @@ impl Chat {
     fn stop(&mut self) {
         self.turn = None;
         self.waiting = None;
-        self.ready = None;
+        self.spoken = false;
         self.session = None;
         for q in self.pending.drain(..) {
             archive::record("failed", &self.id, &q, "중단 요청");
@@ -218,7 +221,7 @@ impl Chat {
                 limit > 0 && used.saturating_mul(10) >= limit.saturating_mul(7)
             })
         {
-            self.ready = None;
+            self.spoken = false;
             self.session = None;
             self.usage = None;
         }
@@ -252,6 +255,9 @@ impl Hub {
         self.current().touched = tick;
     }
     fn switch(&mut self, id: String) {
+        if self.active != id {
+            super::speech::cancel();
+        }
         if let Some(old) = self.chats.iter_mut().find(|c| c.id == self.active) {
             old.release_idle();
         }
@@ -293,9 +299,34 @@ impl Hub {
         }
         Route::Message(msg)
     }
+    pub fn prepare_list(&mut self, text: &str) {
+        if self.recent.is_none()
+            && matches!(
+                normalized(text).as_str(),
+                "이전대화목록" | "이전대화목록보여줘"
+            )
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.recent = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(archive::recent());
+            });
+        }
+    }
     fn pick(&mut self, approvals: bool) -> Route {
         if !approvals {
-            for row in archive::recent() {
+            let rows = if let Some(rx) = self.recent.take() {
+                let Ok(rows) = rx.recv_timeout(Duration::from_millis(200)) else {
+                    self.picker = None;
+                    return Route::Message(
+                        "기록을 불러오지 못했어요. 잠시 후 다시 요청해 주세요.".into(),
+                    );
+                };
+                rows
+            } else {
+                archive::recent()
+            };
+            for row in rows {
                 let Some(id) = row[0].as_str() else { continue };
                 if self.chats.iter().any(|c| c.id == id) {
                     continue;
@@ -343,6 +374,9 @@ impl Hub {
     }
     pub fn route(&mut self, q: &str) -> Route {
         let cmd = normalized(q);
+        if !matches!(cmd.as_str(), "이전대화목록" | "이전대화목록보여줘") {
+            self.recent = None;
+        }
         self.guide = None;
         let target = self.target.take();
         if matches!(cmd.as_str(), "화면안내종료" | "화면공유중단") {
@@ -354,6 +388,7 @@ impl Hub {
                 return Route::Message("공유 대상을 다시 선택해 주세요.".into());
             };
             if let Ok(guide) = t.begin() {
+                super::speech::prepare();
                 self.guide = Some(guide);
                 return Route::Guide;
             }
@@ -438,7 +473,7 @@ impl Hub {
                 if !c.pending.is_empty() {
                     return Route::Message("작업이 끝나면 모델을 전환할 수 있습니다.".into());
                 }
-                c.ready = None;
+                c.spoken = false;
                 c.session = None;
                 c.usage = None;
                 c.revert = once.map(|_| c.model);
@@ -595,6 +630,7 @@ pub fn reset() {
 pub fn forget(id: &str) {
     HUB.with_borrow_mut(|h| {
         h.picker = None;
+        h.recent = None;
         h.chats.retain(|c| c.id != id || !c.pending.is_empty());
         if !h.chats.iter().any(|c| c.id == h.active) {
             h.active.clear();
@@ -642,13 +678,7 @@ pub fn poll(visible: bool, idle: bool) -> Status {
             changed: false,
             history: h.history.take(),
         };
-        if visible
-            && idle
-            && !super::speech::busy()
-            && !h.listen
-            && h.guide.is_some()
-            && h.current().pending.is_empty()
-        {
+        if visible && idle && !h.listen && h.guide.is_some() && h.current().pending.is_empty() {
             let mut g = h.guide.take().unwrap();
             match g.next() {
                 Ok(None) => h.guide = Some(g),
@@ -681,7 +711,28 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                 };
                 status.changed |= focus;
                 match update {
-                    Update::Progress(e) => c.progress.apply(e),
+                    Update::Progress(e) => {
+                        let final_text = matches!(
+                            &e,
+                            super::progress::Event::Text {
+                                kind: super::progress::Message::Answer,
+                                ..
+                            }
+                        );
+                        c.progress.apply(e);
+                        if final_text
+                            && !c.spoken
+                            && !c.viewing
+                            && focus
+                            && idle
+                            && c.pending.len() == 1
+                            && c.waiting.is_none()
+                            && let Some((voice, _)) = super::speech::lead(&c.progress.preview)
+                        {
+                            c.spoken = true;
+                            super::speech::speak(voice.to_owned(), true);
+                        }
+                    }
                     Update::Turn(id) => c.turn = Some(id),
                     Update::Usage(used, limit) => c.usage = Some((used, limit)),
                     Update::Approval(title, tx) => {
@@ -693,7 +744,7 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         let Some(q) = c.pending.pop_front() else {
                             break;
                         };
-                        let warm = c.ready.take();
+                        let spoken = std::mem::take(&mut c.spoken);
                         let meta = super::speech::metadata(&a);
                         if focus && meta["done"] == true {
                             h.guide = None;
@@ -704,7 +755,8 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         {
                             c.handoff = summary.to_string();
                         }
-                        let (a, speech, wait) = super::speech::split(&a);
+                        let a_raw = a;
+                        let (a, speech, wait) = super::speech::split(&a_raw);
                         if focus && idle && c.pending.is_empty() {
                             if !c.viewing && !q.contains("저장하지") && !q.contains("기억하지")
                             {
@@ -712,8 +764,11 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                                     .as_str()
                                     .and_then(|note| h.garden.offer(note));
                             }
-                            let cloud = meta["say"].as_str() == Some(&speech);
-                            super::speech::speak(speech, cloud, warm);
+                            if !spoken {
+                                let cloud = super::speech::lead(&a_raw).is_some()
+                                    || meta["say"].as_str() == Some(&speech);
+                                super::speech::speak(speech, cloud);
+                            }
                             h.listen = wait && !c.viewing;
                         }
                         h.serial += 1;
@@ -736,11 +791,14 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         }
                     }
                     Update::Failed => {
+                        if focus && c.spoken {
+                            super::speech::cancel();
+                        }
                         if focus {
                             h.guide = None;
                         }
                         c.turn = None;
-                        c.ready = None;
+                        c.spoken = false;
                         c.session = None;
                         c.revert_model();
                         c.waiting = None;
@@ -800,6 +858,28 @@ mod tests {
         assert_eq!(h.current().question, "two");
         assert!(matches!(h.route("새 대화로, 회의 준비"),Route::Send(s) if s=="회의 준비"));
         assert!(h.current().question.is_empty());
+    }
+    #[test]
+    fn list_preview_never_changes_the_conversation() {
+        let mut h = sample();
+        h.prepare_list("이전 대화 목록이라고 말해");
+        assert!(h.recent.is_none());
+        h.prepare_list("이전 대화 목록.");
+        assert!(h.recent.is_some());
+        assert!(h.picker.is_none());
+        h.route("다른 질문");
+        assert!(h.recent.is_none());
+        let (tx, rx) = mpsc::channel();
+        tx.send(vec![serde_json::json!([
+            "old",
+            "저장된 질문",
+            "기존 답",
+            "요약"
+        ])])
+        .unwrap();
+        h.recent = Some(rx);
+        assert!(matches!(h.route("이전 대화 목록"),Route::Message(s) if s.contains("저장된 질문")));
+        assert!(h.recent.is_none());
     }
     #[test]
     fn approvals_are_single_use_and_bound_to_request() {

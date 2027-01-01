@@ -1,4 +1,4 @@
-"""Optional Vertex voice with one complete, locally validated playback."""
+"""Vertex streaming transport and isolated Phonon fallback."""
 
 import base64
 import http.client
@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -27,8 +28,8 @@ def safe(text):
     )
 
 
-def collect(response):
-    # Only publish a complete stream. A failed request must not start two voices.
+def collect(response, emit=None):
+    sent = 0
     pcm = bytearray()
     complete = False
     for line in response:
@@ -38,6 +39,8 @@ def collect(response):
         if "error" in data:
             raise ValueError("response error")
         for result in data.get("candidates", []):
+            if complete:
+                raise ValueError("unexpected data after STOP")
             if result.get("finishReason"):
                 if result["finishReason"] != "STOP":
                     raise ValueError("interrupted")
@@ -53,11 +56,21 @@ def collect(response):
                     or "channels=1" not in mime.split(";")
                 ):
                     raise ValueError("unsupported PCM")
-                pcm.extend(base64.b64decode(clip["data"], validate=True))
+                block = base64.b64decode(clip["data"], validate=True)
+                if not block or len(block) % 2:
+                    raise ValueError("bad sample")
+                pcm.extend(block)
                 if len(pcm) > 24000 * 2 * 38:
                     raise ValueError("audio too long")
+                if emit and len(pcm) - sent >= (1920 if sent else 9600):
+                    emit(pcm[sent:])
+                    sent = len(pcm)
     if not complete or len(pcm) < 4800 or len(pcm) % 2:
         raise ValueError("incomplete audio")
+    if emit:
+        if sent < len(pcm):
+            emit(pcm[sent:])
+        return
     out = io.BytesIO()
     with wave.open(out, "wb") as wav:
         wav.setparams((1, 2, 24000, 0, "NONE", ""))
@@ -75,7 +88,7 @@ def access_token():
     return token
 
 
-def vertex(text, config):
+def vertex(text, config, *, session=None, emit=None):
     if config.get("model", "gemini-3.8-flash-lite-tts") != "gemini-3.8-flash-lite-tts":
         raise ValueError("model")
     project = config["project"]
@@ -91,11 +104,11 @@ def vertex(text, config):
         "Vindemiatrix",
     }:
         raise ValueError("voice")
-    token = (
-        sys.stdin.readline().strip()
-        if os.getenv("NIRM_TTS_PIPE") == "1"
-        else access_token()
-    )
+    if session is not None:
+        session.prepare()
+        token = session.token
+    else:
+        token = access_token()
     if not token:
         raise ValueError("authentication")
     req = {
@@ -110,7 +123,11 @@ def vertex(text, config):
             "speechConfig": {"voiceConfig": {"voice": voice}},
         },
     }
-    conn = http.client.HTTPSConnection("aiplatform.googleapis.com", timeout=2.8)
+    conn = (
+        session.conn
+        if session
+        else http.client.HTTPSConnection("aiplatform.googleapis.com", timeout=2.8)
+    )
     try:
         conn.request(
             "POST",
@@ -121,9 +138,10 @@ def vertex(text, config):
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError("unavailable")
-        return collect(response)
+        return collect(response, emit)
     finally:
-        conn.close()
+        if not session:
+            conn.close()
 
 
 def timeout(*_):
@@ -215,8 +233,90 @@ def synthesize(job):
         conn.close()
 
 
+class VertexSession:
+    def __init__(self):
+        self.conn = http.client.HTTPSConnection(
+            "aiplatform.googleapis.com", timeout=2.8
+        )
+        self.expires = 0
+        self.token = ""
+
+    def prepare(self):
+        if time.monotonic() >= self.expires:
+            self.token = access_token()
+            self.expires = time.monotonic() + 180
+        if self.conn.sock is None:
+            self.conn.connect()
+
+    def reset(self):
+        self.conn.close()
+        self.token = ""
+        self.expires = 0
+
+
+def serve():
+    session = VertexSession()
+    retry_at = 0
+    signal.signal(signal.SIGALRM, timeout)
+
+    def send(block):
+        print("pcm " + base64.b64encode(block).decode("ascii"), flush=True)
+
+    while True:
+        try:
+            if session.token:
+                signal.setitimer(
+                    signal.ITIMER_REAL, max(0.01, session.expires - time.monotonic())
+                )
+            line = sys.stdin.readline()
+        except TimeoutError:
+            session.reset()
+            continue
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        if not line:
+            return
+        warm = line.strip() == "warm"
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 4.5)
+            if not CONFIG.is_file() or os.getenv("NIRM_LOCAL_TTS"):
+                if not warm:
+                    print("local", flush=True)
+                continue
+            if time.monotonic() < retry_at:
+                if not warm:
+                    print("failed", flush=True)
+                continue
+            if warm:
+                session.prepare()
+                continue
+            text = json.loads(line)
+            if not safe(text):
+                print("local", flush=True)
+                continue
+            vertex(text, json.loads(CONFIG.read_text()), session=session, emit=send)
+            print("done", flush=True)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            IndexError,
+            subprocess.SubprocessError,
+            http.client.HTTPException,
+        ):
+            session.reset()
+            if warm:
+                retry_at = time.monotonic() + 90
+            if not warm:
+                print("failed", flush=True)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "--prepare":
-        print(access_token())
+    if sys.argv[1] == "--serve":
+        serve()
     else:
         render(Path(sys.argv[1]))

@@ -48,6 +48,7 @@ impl Target {
                 if line.len() > 4_000_000 || !line.starts_with("/9j/") || tx.send(line).is_err() {
                     break;
                 }
+                super::wake();
             }
         });
         Ok(Guide {
