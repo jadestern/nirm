@@ -214,7 +214,7 @@ impl Voice {
     fn display(&mut self, cx: &mut AsyncApp, stage: Stage, t: Option<&str>) {
         if self.menu.mode == Some(Mode::Ask) {
             if let (Some(panel), Some(s)) = (self.panel, t) {
-                let _ = panel.update(cx, |v, _, cx| v.update_text(s.into(), false, cx));
+                let _ = panel.update(cx, |v, _, cx| v.update_text(s.into(), cx));
             }
             return;
         }
@@ -332,8 +332,8 @@ impl Voice {
                     notify("질문을 인식하지 못해 전송하지 않았습니다.")
                 }
             } else if let Some(h) = self.panel {
-                let question = text::spell(&text::polish(&t.lines.join(" ")), &t.rules);
-                let _ = h.update(cx, |p, _, cx| p.update_text(question, true, cx));
+                let question = t.preview_text("");
+                let _ = h.update(cx, |p, _, cx| p.complete(question, cx));
             }
             return;
         }
@@ -437,14 +437,7 @@ impl Voice {
                 }
             }
             "settled" => {
-                if t.mode == Mode::Ask
-                    && n > 0
-                    && n == t.order.spoken
-                    && n == t.order.ended
-                    && v["frames"] == 47
-                {
-                    self.finish(cx)?;
-                } else if let Some(raw) = t.settle(n, v["frames"].as_u64().unwrap_or(0)) {
+                if let Some(raw) = t.settle(n, v["frames"].as_u64().unwrap_or(0)) {
                     self.deliver(cx, raw)
                 }
             }
@@ -534,7 +527,12 @@ impl Voice {
             Event::Tap if self.menu.mode == Some(Mode::Push) && !self.menu.finishing => {
                 self.tap(cx).await
             }
-            Event::Tap if self.menu.mode == Some(Mode::Ask) => self.finish(cx)?,
+            Event::Tap if self.menu.mode == Some(Mode::Ask) && !self.menu.finishing => {
+                if let Some(h) = self.panel {
+                    let _ = h.update(cx, |p, _, cx| p.confirm(cx));
+                }
+                self.finish(cx)?;
+            }
             Event::Release if self.menu.mode == Some(Mode::Push) && !self.menu.finishing => {
                 self.released = Some(Instant::now());
                 self.finish(cx)?
@@ -613,18 +611,11 @@ impl Voice {
                 }
                 if self.menu.mode == Some(Mode::Ask)
                     && !self.menu.finishing
-                    && let Some(start) = self.began
+                    && self
+                        .panel
+                        .is_some_and(|h| h.read_with(cx, |p, _| p.confirmed()).unwrap_or(false))
                 {
-                    if start.elapsed().as_secs() >= 8
-                        && self
-                            .transcript
-                            .as_ref()
-                            .is_some_and(|t| t.order.spoken == 0)
-                    {
-                        self.cancel(cx);
-                    } else if start.elapsed().as_secs() >= 45 {
-                        self.finish(cx)?;
-                    }
+                    self.finish(cx)?;
                 }
                 self.menu.policy = usage::policy();
                 if self.menu.policy.hidden.contains(&Key::FastToggle) && free {
@@ -647,13 +638,19 @@ impl Voice {
                     && !self.menu.finishing
                 {
                     if at.elapsed().as_secs() >= 300 {
-                        if let Some(t) = &mut self.transcript {
+                        if let Some(t) = &mut self.transcript
+                            && t.mode != Mode::Ask
+                        {
                             t.blocked = true;
                         }
                         self.finish(cx)?
                     } else if at.elapsed().as_secs() >= 270 && !self.warned {
                         self.warned = true;
-                        notify("30초 뒤 받아쓰기를 마칩니다.")
+                        notify(if self.menu.mode == Some(Mode::Ask) {
+                            "30초 뒤 마이크를 끄고 질문을 보관합니다. 자동 전송하지 않습니다."
+                        } else {
+                            "30초 뒤 받아쓰기를 마칩니다."
+                        })
                     }
                 }
             }

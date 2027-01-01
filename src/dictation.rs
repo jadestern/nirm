@@ -151,7 +151,26 @@ impl Transcript {
         }
     }
     pub fn preview_text(&self, tail: &str) -> String {
-        if !matches!(self.mode, Mode::Push | Mode::Ask) || self.lines.is_empty() {
+        if self.mode == Mode::Ask {
+            let raw = self
+                .lines
+                .iter()
+                .map(String::as_str)
+                .chain([tail])
+                .filter(|part| !part.is_empty())
+                .fold(String::new(), |mut s, part| {
+                    if !s.is_empty() {
+                        if s.ends_with('.') && text::more(&s) {
+                            s.pop();
+                        }
+                        s.push(' ');
+                    }
+                    s.push_str(part);
+                    s
+                });
+            return text::spell(&text::polish(&raw), &self.rules);
+        }
+        if self.mode != Mode::Push || self.lines.is_empty() {
             return tail.into();
         }
         let mut preview = self.lines.join(" ");
@@ -300,6 +319,43 @@ mod tests {
             t.commit_press(|_, _| panic!("question committed"))
                 .is_none()
         );
+    }
+    #[test]
+    fn question_keeps_pauses_and_formats_the_preview_before_sending() {
+        let mut t = Transcript::new(
+            Mode::Push,
+            "original".into(),
+            false,
+            text::rules("PTS => TTS").unwrap(),
+        );
+        t.switch_to_question();
+        for (i, raw) in [
+            "어 첫째, PTS 확인.",
+            "둘째, 월요일.",
+            "아니 화요일에 2.5%는 빼지 마.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let n = i as u64 + 1;
+            t.order.spoken = n;
+            t.order.ended = n;
+            let part = t.segment(n, "silence", raw.to_string()).unwrap();
+            t.deliver(part, |_, _| panic!());
+            assert_eq!(t.settle(n, 47), None);
+        }
+        let question = t.preview_text("");
+        assert_eq!(
+            text::question_list(&question, None),
+            "• TTS 확인.\n• 화요일에 2.5%는 빼지 마."
+        );
+        assert_eq!(text::question_list(&question, Some(false)), question);
+        assert_eq!(
+            text::question_list("기온은? 비 와?", Some(true)),
+            "• 기온은?\n• 비 와?"
+        );
+        assert_eq!(text::question_list("첫째 A 셋째 B", None), "첫째 A 셋째 B");
+        assert_eq!(text::question_list("", Some(true)), "");
     }
     #[test]
     fn press_waits_for_release_and_polishes_across_pauses() {

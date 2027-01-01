@@ -287,6 +287,32 @@ pub fn polish(t: &str) -> String {
         .into_owned()
 }
 pub fn list(t: &str) -> String {
+    ordered(t, false)
+}
+
+pub fn question_list(t: &str, bullets: Option<bool>) -> String {
+    if t.is_empty() || bullets == Some(false) {
+        return t.into();
+    }
+    let ordered = ordered(t, true);
+    if ordered != t || bullets.is_none() {
+        return ordered;
+    }
+    let mut out = String::new();
+    for word in t.split_whitespace() {
+        if out.is_empty() {
+            out.push_str("• ");
+        } else if out.ends_with(['.', '!', '?', '。', '！', '？']) {
+            out.push_str("\n• ");
+        } else {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+fn ordered(t: &str, bullets: bool) -> String {
     let items=re!(r"(?:^|\s)(첫째|둘째|셋째|넷째|다섯째|여섯째|일곱째|여덟째|아홉째|열째|(?:첫|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*번째)(?:[.,:、]|\s|$)").captures_iter(t).collect::<Vec<_>>();
     if !(2..=10).contains(&items.len()) {
         return t.into();
@@ -326,7 +352,12 @@ pub fn list(t: &str) -> String {
         if !out.is_empty() {
             out.push('\n')
         }
-        out.push_str(&format!("{}. {item}", i + 1));
+        if bullets {
+            out.push_str("• ");
+            out.push_str(item);
+        } else {
+            out.push_str(&format!("{}. {item}", i + 1));
+        }
     }
     out
 }

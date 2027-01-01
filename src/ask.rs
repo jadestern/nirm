@@ -20,6 +20,7 @@ const MUTED: u32 = 0xb6c7cf;
 #[derive(PartialEq)]
 enum Phase {
     Listening,
+    Finishing,
     Preview,
     Working,
     Answer,
@@ -29,6 +30,9 @@ enum Phase {
 pub struct Panel {
     focus: FocusHandle,
     phase: Phase,
+    draft: String,
+    bullets: Option<bool>,
+    scroll: ScrollHandle,
     question: String,
     answer: String,
     previous: Option<(String, String)>,
@@ -72,6 +76,9 @@ impl Panel {
                     Self {
                         focus,
                         phase: Phase::Listening,
+                        draft: String::new(),
+                        bullets: None,
+                        scroll: ScrollHandle::new(),
                         question: String::new(),
                         answer: String::new(),
                         previous: None,
@@ -83,7 +90,10 @@ impl Panel {
         )
     }
     pub fn expired(&self) -> bool {
-        self.updated.elapsed() >= Duration::from_secs(300)
+        !matches!(
+            self.phase,
+            Phase::Listening | Phase::Finishing | Phase::Working
+        ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
         if self.phase == Phase::Answer {
@@ -92,22 +102,44 @@ impl Panel {
                 std::mem::take(&mut self.answer),
             ));
         }
+        self.draft.clear();
+        self.bullets = None;
         self.question.clear();
         self.answer.clear();
         self.phase = Phase::Listening;
         self.updated = Instant::now();
         cx.notify()
     }
-    pub fn update_text(&mut self, text: String, ready: bool, cx: &mut Context<Self>) {
-        if self.phase != Phase::Listening {
-            return;
-        }
-        self.question = text;
-        if ready {
-            self.phase = Phase::Preview
-        }
+    fn format(&mut self, cx: &mut Context<Self>) {
+        self.question = crate::text::question_list(&self.draft, self.bullets);
         self.updated = Instant::now();
+        self.scroll.scroll_to_bottom();
         cx.notify()
+    }
+    pub fn update_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.phase == Phase::Listening {
+            self.draft = text;
+            self.format(cx);
+        }
+    }
+    pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.phase == Phase::Listening {
+            self.phase = Phase::Finishing;
+            cx.notify();
+        }
+    }
+    pub fn confirmed(&self) -> bool {
+        self.phase == Phase::Finishing
+    }
+    // Only an explicit confirmation may send the drained transcript.
+    pub fn complete(&mut self, text: String, cx: &mut Context<Self>) {
+        let confirmed = self.confirmed();
+        self.draft = text;
+        self.format(cx);
+        self.phase = Phase::Preview;
+        if confirmed {
+            self.submit(cx);
+        }
     }
     pub fn tap(&mut self, cx: &mut Context<Self>) -> bool {
         match self.phase {
@@ -115,7 +147,7 @@ impl Panel {
                 self.submit(cx);
                 true
             }
-            Phase::Working => true,
+            Phase::Working | Phase::Finishing => true,
             _ => {
                 self.listen(cx);
                 false
@@ -160,7 +192,8 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, hint) = match self.phase {
-            Phase::Listening => ("질문 듣는 중", "잠시 쉬면 녹음이 끝나요"),
+            Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
+            Phase::Finishing => ("질문 정리 중", "마지막 문장을 확인하고 있어요"),
             Phase::Preview => ("질문 확인", "오른쪽 Ctrl 짧게 · Codex로 전송"),
             Phase::Working => ("답변 준비 중", "Codex"),
             Phase::Answer => ("답변", "오른쪽 Ctrl 짧게 · 추가 질문"),
@@ -171,6 +204,7 @@ impl Render for Panel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .text_size(px(16.))
             .child(
                 div()
@@ -202,19 +236,44 @@ impl Render for Panel {
             .text_size(px(14.))
             .text_color(rgb(MUTED))
             .child(hint);
-        if self.phase == Phase::Preview {
-            footer = footer.child(
-                div()
-                    .id("send")
-                    .cursor_pointer()
-                    .rounded(px(10.))
-                    .px_3()
-                    .py_1()
-                    .bg(rgb(MINT))
-                    .text_color(rgb(0x192b33))
-                    .child("질문 보내기")
-                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-            )
+        if matches!(self.phase, Phase::Listening | Phase::Preview) {
+            let active = self.bullets.unwrap_or(self.question != self.draft);
+            footer = footer
+                .child(
+                    div()
+                        .id("bullets")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(if active { MINT } else { MUTED }))
+                        .child(if active {
+                            "문장으로"
+                        } else {
+                            "• 목록으로"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.bullets = Some(!active);
+                            this.format(cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id("send")
+                        .cursor_pointer()
+                        .rounded(px(10.))
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(MINT))
+                        .text_color(rgb(0x192b33))
+                        .child("질문 보내기")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.phase == Phase::Listening {
+                                this.confirm(cx);
+                            } else {
+                                this.submit(cx);
+                            }
+                        })),
+                )
         }
         div()
             .track_focus(&self.focus)
