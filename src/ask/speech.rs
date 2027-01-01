@@ -86,14 +86,18 @@ fn play(s: &str, epoch: u64) -> Option<()> {
         cmd.arg("reading");
         cmd
     } else {
-        let mut cmd = Command::new("target/speech-env/bin/python");
+        let mut cmd = Command::new("/usr/bin/python");
         cmd.args(["-I", "-c", include_str!("synthesize.py")]);
         cmd
     };
     let dir = tempfile::tempdir().ok()?;
     let wav = dir.path().join("speech.wav");
     let path = dir.path().join("job.json");
-    let job = json!({"items":[{"voice":std::env::var("NIRM_VOICE").unwrap_or_else(|_|"F3".into()),"text":s,"wav":wav}]});
+    let voice = std::env::var("NIRM_VOICE").unwrap_or_else(|_| "Yerin".into());
+    let mut job = json!({"items":[{"voice":voice,"text":s,"wav":wav}]});
+    if matches!(voice.as_str(), "S07" | "S02") {
+        job["items"][0]["style"] = json!("warm, friendly, conversational");
+    }
     std::fs::write(&path, job.to_string()).ok()?;
     if !run(cmd.arg(path), epoch) {
         return None;

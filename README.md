@@ -276,7 +276,7 @@ AI 활동에서 `cargo test --release`, `git diff --stat` 등 알려진 명령�
 
 ### 음성 요약과 후속 질문
 
-AI 응답의 한국어 요약은 Supertonic 3로 읽는다. `scripts/setup-speech`로 모델과 CPU 전용 환경을 설치한다. CPU 추론 스레드는 두 개이며 새 수음 때 취소한다. `NIRM_VOICE`는 F1~F5 또는 M1~M5 중 기본 F3이다. 대체 플러그인은 `NIRM_TTS_PLUGIN`으로 지정한다. 인자로 reading과 JSON 작업 파일 경로를 받는다. `paplay`와 로컬 음성 모델이 없으면 텍스트는 유지된다. “조용히 해줘”, “음소거 해제”를 지원한다. `NIRM_NO_TTS=1`로 끌 수 있다. 새 수음을 시작하면 재생을 중단한다.
+AI 응답의 한국어 요약은 paper-read와 같은 Phonon으로 읽는다. 로컬 음성 서버(127.0.0.1:8765)에서 24kHz 모노 WAV를 받아 재생한다. 서버가 없으면 인접 저장소의 `../paper-read/plugins/tts/phonon`을 CPU 2스레드로 실행한다. `NIRM_VOICE` 기본값은 Yerin이며 Jinwoo, Mijin, Hyesun 등도 가능하다. S02 또는 S07을 지정하면 상대적으로 많은 GPU 메모리가 필요한 Fish S2 Pro 대화 플러그인을 사용한다. 대체 플러그인은 `NIRM_TTS_PLUGIN`으로 지정한다. 인자로 reading과 JSON 작업 파일 경로를 받는다. `paplay`와 로컬 음성 모델이 없으면 텍스트는 유지된다. “조용히 해줘”, “음소거 해제”를 지원한다. `NIRM_NO_TTS=1`로 끌 수 있다. 새 수음을 시작하면 재생을 중단한다.
 
 목록과 새 대화, 답변이 꼭 필요한 질문에서는 음성 재생이 끝난 뒤 자동 수음 표시가 뜬다. 말이 끊기면 자동 전송하며 15초간 응답이 완료되지 않으면 이전 화면으로 돌아간다. 주변 발화가 들어갈 수 있으므로 공용 공간에서는 패널을 닫는다.
 

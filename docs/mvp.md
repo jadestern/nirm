@@ -315,7 +315,7 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 
 `ask::threads::tests::explicit_model_change_and_context`에서 모델 변경 명령과 인용, 일회 전환 뒤 복구, 최근 문답 전달을 외부 요청 없이 확인한다.
 
-Supertonic 3는 `target/speech-env/bin/python -I -c "$(cat src/ask/synthesize.py)" job.json`으로 별도 실행해 음성과 지연을 확인한다. 작업 파일은 `{"items":[{"voice":"F3","text":"안녕하세요.","wav":"test.wav"}]}` 형식이다. 음성 재생까지의 시간과 순수 합성 시간을 구분한다.
+Phonon은 `/usr/bin/python -I -c "$(cat src/ask/synthesize.py)" job.json`으로 별도 실행해 음성과 지연을 확인한다. 작업 파일은 `{"items":[{"voice":"Yerin","text":"안녕하세요.","wav":"test.wav"}]}` 형식이다. 음성 재생까지의 시간과 순수 합성 시간을 구분한다.
 
 `cargo test --release --locked ask::garden`은 임시 저장소만 사용한다. 추론만으로 쓰기가 발생하지 않는지, 명시적 저장·갱신·삭제가 한 원본에 반영되는지 확인한다.
 
