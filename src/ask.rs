@@ -149,7 +149,7 @@ impl Panel {
             h.listen = false;
             h.picker = None;
             h.garden = Default::default();
-            h.guide = None;
+            h.end_guide();
             h.target = None;
         });
         self.bound = None;
@@ -177,7 +177,7 @@ impl Panel {
         HUB.with_borrow_mut(|h| {
             h.recent = None;
             h.listen = false;
-            h.guide = None;
+            h.end_guide();
         });
         self.bound = None;
         self.approval = None;
@@ -209,6 +209,7 @@ impl Panel {
             return;
         }
         if self.phase == Phase::Listening {
+            threads::preview(&text);
             self.draft = text;
             self.format(cx);
         }
@@ -319,13 +320,18 @@ impl Panel {
                 return;
             }
             Route::Show => {}
-            Route::Pass | Route::Send(_) => {
-                if let Route::Send(q) = route {
-                    self.question = q;
-                }
+            Route::Pass | Route::Send(_) | Route::Corrected(_) => {
+                let prior = match route {
+                    Route::Send(q) => {
+                        self.question = q;
+                        None
+                    }
+                    Route::Corrected(previous) => Some(previous),
+                    _ => None,
+                };
                 if !HUB.with_borrow_mut(|h| {
                     h.touch();
-                    h.current().submit(self.question.clone())
+                    h.current().submit_with_prior(self.question.clone(), prior)
                 }) {
                     self.apply(Update::Failed, cx);
                     return;
@@ -353,7 +359,7 @@ impl Panel {
             self.approval = None;
             if let Some((_, message, tx, _)) = &c.waiting {
                 self.apply(Update::Approval(message.clone(), tx.clone()), cx);
-            } else if c.pending.is_empty() {
+            } else if c.pending.is_empty() && !(c.viewing && c.answer.is_empty()) {
                 self.apply(Update::Answer(c.answer.clone()), cx);
                 self.prompt = c.offer.clone().unwrap_or_default();
             } else {

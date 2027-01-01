@@ -730,6 +730,7 @@ impl Voice {
                 {
                     self.start(Mode::Push)?;
                     if h.update(cx, |p, _, cx| p.follow(cx)).is_ok() {
+                        crate::ask::prepare_question();
                         self.transcript.as_mut().unwrap().switch_to_question();
                         self.menu.mode = Some(Mode::Ask);
                         self.automatic = Some(Instant::now());

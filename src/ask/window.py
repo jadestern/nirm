@@ -127,11 +127,10 @@ def stream(key):
         start = time.monotonic()
         end = start + 120
         last = None
-        sent = 0
-        while time.monotonic() < end and sent < 6:
+        while time.monotonic() < end:
             if active() != key:
                 return
-            sample = sink.emit("try-pull-sample", Gst.SECOND)
+            sample = sink.emit("try-pull-sample", 200 * Gst.MSECOND)
             if sample is None:
                 if last is None and time.monotonic() - start > 10:
                     return
@@ -167,13 +166,8 @@ def stream(key):
                 out = io.BytesIO()
                 im.save(out, "JPEG", quality=84)
                 print(base64.b64encode(out.getvalue()).decode("ascii"), flush=True)
-                sent += 1
-                if not sys.stdin.readline():
-                    return
-            else:
-                # Bound processing on animated windows. After an acknowledgement
-                # consume the most recent queued frame immediately.
-                time.sleep(0.08)
+            # The receiver replaces its single local slot even while inference runs.
+            time.sleep(0.08)
     finally:
         if pipe is not None:
             pipe.set_state(Gst.State.NULL)
