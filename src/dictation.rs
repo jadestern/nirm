@@ -178,18 +178,52 @@ impl Transcript {
                 });
             return text::spell(&text::polish(&raw), &self.rules);
         }
-        if self.mode != Mode::Push || self.lines.is_empty() {
+        if self.mode != Mode::Push {
             return tail.into();
         }
-        let mut preview = self.lines.join(" ");
+        let mut raw = self.lines.join(" ");
         if !tail.is_empty() {
-            preview.push(' ');
-            preview.push_str(tail);
+            if !raw.is_empty() {
+                raw.push(' ');
+            }
+            raw.push_str(tail);
         }
-        preview
+        if self.blocked || raw.is_empty() {
+            return raw;
+        }
+        self.press_output(&raw, false).0
     }
 
-    fn render_input(&self, raw: &str, polished: &str, expanded: Option<&str>) -> String {
+    // A preview is a dry run: no delivery, counters or snippet body on screen.
+    fn press_output(&self, raw: &str, committing: bool) -> (String, bool) {
+        if self.formatting.raw {
+            return (raw.into(), false);
+        }
+        if let Some(body) = self.snippets.expand(raw) {
+            if committing {
+                usage::hit(Key::Matched);
+                return (body.into(), true);
+            }
+            return (format!("단축 문구 · {raw}"), true);
+        }
+        let plain = self.render_input(raw, &text::polish(raw), None, committing);
+        if let Some(formatted) = self.formatting.format(&plain) {
+            if committing {
+                usage::hit(Key::Format);
+            }
+            (formatted, false)
+        } else {
+            (plain, false)
+        }
+    }
+
+    fn render_input(
+        &self,
+        raw: &str,
+        polished: &str,
+        expanded: Option<&str>,
+        record: bool,
+    ) -> String {
         if self.formatting.raw {
             return raw.into();
         }
@@ -197,11 +231,11 @@ impl Transcript {
             usage::hit(Key::Matched);
             return body.into();
         }
-        if raw != polished {
+        if record && raw != polished {
             usage::hit(Key::Polish)
         }
         let corrected = text::spell(polished, &self.rules);
-        if corrected != polished {
+        if record && corrected != polished {
             usage::hit(Key::Spell)
         }
         if self.formatting.periods {
@@ -224,36 +258,19 @@ impl Transcript {
             return None;
         }
         let raw = self.lines.join(" ");
-        let expanded = if self.formatting.raw {
-            None
-        } else {
-            self.snippets.expand(&raw)
-        };
-        let result = if self.formatting.raw {
-            raw.clone()
-        } else {
-            let plain = self.render_input(&raw, &text::polish(&raw), expanded);
-            if expanded.is_none()
-                && let Some(formatted) = self.formatting.format(&plain)
-            {
-                usage::hit(Key::Format);
-                formatted
-            } else {
-                plain
-            }
-        };
+        let (result, expanded) = self.press_output(&raw, true);
         if result.is_empty() {
             return None;
         }
-        if !self.send(&result, expanded.is_some(), commit) {
+        if !self.send(&result, expanded, commit) {
             self.multiline_failed = result.contains('\n');
-            if self.multiline_failed && expanded.is_none() {
+            if self.multiline_failed && !expanded {
                 self.recovery = Some(result);
             }
             self.blocked = true;
             return None;
         }
-        Some(if expanded.is_some() {
+        Some(if expanded {
             format!("단축 문구 · {raw}")
         } else {
             result
@@ -294,7 +311,7 @@ impl Transcript {
                 return Some(text::restate(&together));
             }
         }
-        let s = self.render_input(&raw, &polished, expanded);
+        let s = self.render_input(&raw, &polished, expanded, true);
         if live {
             self.lines.push(raw.clone());
         }
@@ -527,7 +544,7 @@ mod formatting_tests {
     #[test]
     fn one_commit_after_polish_and_spelling() {
         let mut t = press(&["어 첫째 PTS 확인.", "둘째 버전 2.5."]);
-        assert_eq!(t.preview_text(""), "어 첫째 PTS 확인. 둘째 버전 2.5.");
+        assert_eq!(t.preview_text(""), "1. TTS 확인\n2. 버전 2.5");
         let expected = "1. TTS 확인\n2. 버전 2.5";
         let result = t.commit_press(|ctx, s| {
             assert_eq!(ctx, "focus");
@@ -588,5 +605,62 @@ mod formatting_tests {
         let mut t = press(&["첫째 A 둘째 B"]);
         t.blocked = true;
         assert!(t.commit_press(|_, _| panic!("unsafe commit")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    #[test]
+    fn current_tail_and_frozen_segments_match_commit() {
+        for (prefix, tail, expected) in [
+            ("", "어 첫째 PTS 확인 둘째 배포.", "1. TTS 확인\n2. 배포"),
+            ("어 첫째 PTS 확인.", "둘째 배포.", "1. TTS 확인\n2. 배포"),
+            ("불렛 목록 시작 A", "다음 항목 B 목록 끝", "- A\n- B"),
+            (
+                "체크리스트 시작 A 다음 항목",
+                "B 목록 끝",
+                "- [ ] A\n- [ ] B",
+            ),
+            ("월요일", "아니 화요일에.", "화요일에"),
+            ("안녕 줄바꿈 오늘", "새 문단 내일", "안녕\n오늘\n\n내일"),
+        ] {
+            let mut t = Transcript::new(
+                Mode::Push,
+                "ctx".into(),
+                false,
+                text::rules("PTS => TTS").unwrap(),
+            );
+            t.formatting.breaks = true;
+            if !prefix.is_empty() {
+                t.lines.push(prefix.into());
+            }
+            let before = t.lines.clone();
+            assert_eq!(t.preview_text(tail), expected);
+            assert_eq!(t.lines, before);
+            t.deliver(tail.into(), |_, _| panic!());
+            assert_eq!(t.preview_text(""), expected);
+            assert_eq!(
+                t.commit_press(|_, text| text == expected).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+    #[test]
+    fn revision_replaces_tentative_text_without_exposing_snippets() {
+        let mut t = Transcript::new(Mode::Push, String::new(), false, vec![]);
+        assert_eq!(t.preview_text("첫째 A 둘째 B"), "1. A\n2. B");
+        assert_eq!(t.preview_text("첫째 아이 둘째 아이"), "첫째 아이 둘째 아이");
+        assert_eq!(t.preview_text("불렛 목록 시작 A"), "불렛 목록 시작 A");
+        t.snippets.entries.push(crate::snippets::Snippet {
+            trigger: "리뷰 양식".into(),
+            body: "숨긴 문구".into(),
+        });
+        assert_eq!(t.preview_text("리뷰 양식"), "단축 문구 · 리뷰 양식");
+        t.formatting.periods = true;
+        assert_eq!(t.preview_text("첫째 A. 둘째 B."), "1. A.\n2. B.");
+        t.formatting.raw = true;
+        assert_eq!(t.preview_text("어 첫째 A. 둘째 B."), "어 첫째 A. 둘째 B.");
+        assert_eq!(t.preview_text("리뷰 양식"), "리뷰 양식");
     }
 }

@@ -48,8 +48,13 @@ fn demo() {
         cx.spawn(async move |cx| {
             let h = task.await.unwrap();
             use caption::Stage::*;
+            let preview = dictation::Transcript::new(app::Mode::Push,String::new(),false,vec![]);
             let previews = [
                 (Listen, "", 6),
+                (Listen, "할 일 첫째 로그인 수정", 10),
+                (Listen, "할 일 첫째 로그인 수정 둘째 테스트 작성", 12),
+                (Hold, "할 일 첫째 로그인 수정 둘째 테스트 작성 셋째 배포 확인", 22),
+                (Hold, "체크리스트 시작 문서 수정 다음 항목 리뷰 요청 목록 끝", 17),
                 (Listen, "다음 주", 6),
                 (Listen, "다음 주 월요일", 7),
                 (Listen, "다음 주 화요일 오후", 7),
@@ -62,8 +67,9 @@ fn demo() {
                 (Listen, "", 6),
             ];
             for (stage, message, ticks) in previews {
+                let message=preview.preview_text(message);
                 h.update(cx, |v, _, cx| {
-                    v.set(stage, (stage != Process).then_some(message), cx)
+                    v.set(stage, (stage != Process).then_some(&message), cx)
                 }).unwrap();
                 for i in 0..ticks {
                     async_io::Timer::after(std::time::Duration::from_millis(90)).await;

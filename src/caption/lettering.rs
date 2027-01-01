@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const WIDTH: f32 = 516.;
-const HEIGHT: f32 = 52.;
+pub const MAX_ROWS: usize = 8;
 const SIZE: f32 = 18.;
 const TAIL: usize = 256;
 
@@ -79,6 +79,8 @@ impl Letter {
 pub struct Lettering {
     text: String,
     split: usize,
+    rows: usize,
+    clipped: bool,
     letters: Vec<Letter>,
     until: Option<Instant>,
 }
@@ -90,6 +92,12 @@ fn delay(index: usize, count: usize) -> Duration {
 }
 
 impl Lettering {
+    pub fn extra_height(&self) -> f32 {
+        26. * self.rows.saturating_sub(2) as f32
+    }
+    pub fn clipped(&self) -> bool {
+        self.clipped
+    }
     pub fn active(&self, now: Instant) -> bool {
         self.until.is_some_and(|end| end > now)
     }
@@ -102,6 +110,8 @@ impl Lettering {
         }
         if visible.is_empty() {
             self.text.clear();
+            self.rows = 0;
+            self.clipped = false;
             self.split = 0;
             self.letters.retain(|g| !reduced && g.to.alpha > 0.);
             for g in &mut self.letters {
@@ -127,7 +137,13 @@ impl Lettering {
         ) else {
             return;
         };
-        let Some(line) = lines.first() else { return };
+        if lines.is_empty() {
+            return;
+        }
+        let total: usize = lines.iter().map(|l| 1 + l.wrap_boundaries().len()).sum();
+        let limit = if text.contains('\n') { MAX_ROWS } else { 2 };
+        self.rows = total.min(limit);
+        self.clipped = total > limit || visible.len() != text.len();
         let starts: Vec<_> = visible.grapheme_indices(true).map(|(i, _)| i).collect();
         let matched = matching(&self.text, visible);
         let opening = self.text.is_empty();
@@ -135,61 +151,71 @@ impl Lettering {
         self.split = split;
         let mut old = std::mem::take(&mut self.letters);
         old.retain(|g| g.to.alpha > 0.);
-        let mut wraps = line.wrap_boundaries().iter().peekable();
-        let mut x0 = px(0.);
-        let mut y = (px(26.) + line.ascent() - line.descent()) / 2.
-            + px(if wraps.len() == 0 {
-                13.
-            } else {
-                26. - 26. * wraps.len() as f32
-            });
         let mut new = Vec::new();
-        for (run_ix, run) in line.runs().iter().enumerate() {
-            for (glyph_ix, g) in run.glyphs.iter().enumerate() {
-                if wraps
-                    .peek()
-                    .is_some_and(|w| w.run_ix == run_ix && w.glyph_ix == glyph_ix)
-                {
-                    wraps.next();
-                    x0 = g.position.x;
-                    y += px(26.);
+        let mut offset = 0;
+        let mut row = 0;
+        let skip = total - self.rows;
+        for line in &lines {
+            let mut wraps = line.wrap_boundaries().iter().peekable();
+            let mut x0 = px(0.);
+            let baseline = (px(26.) + line.ascent() - line.descent()) / 2.;
+            for (run_ix, run) in line.runs().iter().enumerate() {
+                for (glyph_ix, g) in run.glyphs.iter().enumerate() {
+                    if wraps
+                        .peek()
+                        .is_some_and(|w| w.run_ix == run_ix && w.glyph_ix == glyph_ix)
+                    {
+                        wraps.next();
+                        x0 = g.position.x;
+                        row += 1;
+                    }
+                    if row < skip {
+                        continue;
+                    }
+                    let y = baseline
+                        + px(if total == 1 {
+                            13.
+                        } else {
+                            26. * (row - skip) as f32
+                        });
+                    let cluster = starts
+                        .partition_point(|&i| i <= offset + g.index)
+                        .saturating_sub(1);
+                    let x = g.position.x - x0;
+                    let to = Pose {
+                        y: y + g.position.y,
+                        alpha: 1.,
+                        stable: if starts[cluster] < split { 1. } else { 0. },
+                    };
+                    let mut letter = Letter {
+                        cluster,
+                        x,
+                        font: run.font_id,
+                        id: g.id,
+                        emoji: g.is_emoji,
+                        from: to,
+                        to,
+                        start: now,
+                    };
+                    // Never drag a rewrapped word horizontally through other words.
+                    if let Some(i) = old.iter().position(|p| {
+                        Some(p.cluster) == matched[cluster]
+                            && p.id == g.id
+                            && p.font == run.font_id
+                            && (p.x - x).abs() < px(0.5)
+                    }) {
+                        let prev = old.swap_remove(i);
+                        letter.from = prev.pose(now);
+                    } else {
+                        letter.from.alpha = 0.;
+                        letter.from.y += px(6.);
+                        new.push(self.letters.len());
+                    }
+                    self.letters.push(letter);
                 }
-                if wraps.len() > 1 {
-                    continue;
-                }
-                let cluster = starts.partition_point(|&i| i <= g.index).saturating_sub(1);
-                let x = g.position.x - x0;
-                let to = Pose {
-                    y: y + g.position.y,
-                    alpha: 1.,
-                    stable: if starts[cluster] < split { 1. } else { 0. },
-                };
-                let mut letter = Letter {
-                    cluster,
-                    x,
-                    font: run.font_id,
-                    id: g.id,
-                    emoji: g.is_emoji,
-                    from: to,
-                    to,
-                    start: now,
-                };
-                // Never drag a rewrapped word horizontally through other words.
-                if let Some(i) = old.iter().position(|p| {
-                    Some(p.cluster) == matched[cluster]
-                        && p.id == g.id
-                        && p.font == run.font_id
-                        && (p.x - x).abs() < px(0.5)
-                }) {
-                    let prev = old.swap_remove(i);
-                    letter.from = prev.pose(now);
-                } else {
-                    letter.from.alpha = 0.;
-                    letter.from.y += px(6.);
-                    new.push(self.letters.len());
-                }
-                self.letters.push(letter);
             }
+            row += 1;
+            offset += line.len() + 1;
         }
         let first = new.first().map_or(0, |&i| self.letters[i].cluster);
         let count = new
@@ -230,7 +256,7 @@ impl Lettering {
         let mut group = div()
             .relative()
             .w(px(WIDTH))
-            .h(px(HEIGHT))
+            .h(px(52. + self.extra_height()))
             .flex_shrink_0()
             .overflow_hidden();
         for letter in &self.letters {

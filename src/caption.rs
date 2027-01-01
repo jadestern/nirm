@@ -71,7 +71,19 @@ pub struct Caption {
 }
 impl Caption {
     pub fn open(cx: &mut App, push: bool) -> Task<anyhow::Result<WindowHandle<Self>>> {
-        let bounds = Bounds::centered(None, size(px(580.), px(136.)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(
+                px(580.),
+                px(136.
+                    + if push {
+                        26. * (lettering::MAX_ROWS - 2) as f32
+                    } else {
+                        0.
+                    }),
+            ),
+            cx,
+        );
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -127,8 +139,8 @@ impl Caption {
                 * self.progress(if open { EXPAND } else { CLOSE }, self.resized)
     }
     pub fn set(&mut self, stage: Stage, t: Option<&str>, cx: &mut Context<Self>) {
-        let clean = t.map(crate::text::for_input);
-        if let Some(s) = clean.as_deref() {
+        let clean = t.filter(|_| !self.push).map(crate::text::for_input);
+        if let Some(s) = clean.as_deref().or(t) {
             if s.is_empty() != self.text.is_empty() {
                 self.origin = self.extent();
                 self.resized = Instant::now();
@@ -259,7 +271,20 @@ impl Render for Caption {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(accent)
             .child(icon)
-            .child(self.stage.label())
+            .child(
+                if self.push
+                    && !self.text.is_empty()
+                    && matches!(self.stage, Stage::Listen | Stage::Hold)
+                {
+                    if self.lettering.clipped() {
+                        "입력 미리보기 · 뒷부분"
+                    } else {
+                        "입력 미리보기"
+                    }
+                } else {
+                    self.stage.label()
+                },
+            )
             .child(div().flex_1());
         if !matches!(self.stage, Stage::Finish | Stage::Done)
             && (self.stage != Stage::Blocked || width > 400.)
@@ -281,7 +306,11 @@ impl Render for Caption {
                         }),
                 )
                 .child(div().text_color(rgb(0xb6c7cf)).child(if self.push {
-                    "떼면 입력"
+                    if self.text.contains('\n') {
+                        "여러 줄 · 미지원 시 검토"
+                    } else {
+                        "떼면 입력"
+                    }
                 } else {
                     "마치기"
                 }));
@@ -291,7 +320,7 @@ impl Render for Caption {
             .flex_col()
             .overflow_hidden()
             .w(px(width))
-            .h(px(54. + 58. * f))
+            .h(px(54. + (58. + self.lettering.extra_height()) * f))
             .px(px(19.))
             .rounded(px(27. - 8. * f))
             .bg(rgb(0x192b33))
