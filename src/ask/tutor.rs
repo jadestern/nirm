@@ -552,6 +552,7 @@ impl Reader {
             page = page.child(header).child(sentence);
             if let Some(i) = selected {
                 let meaning = string(&m["words"][i], "meaning");
+                let known = m["words"][i]["known"] == true;
                 page = page.child(
                     div()
                         .flex()
@@ -566,7 +567,17 @@ impl Reader {
                                 .text_color(rgb(MINT))
                                 .child(m["tokens"][i].as_str().unwrap_or_default().to_owned()),
                         )
-                        .when(!meaning.is_empty(), |d| d.child(meaning)),
+                        .when(!meaning.is_empty(), |d| {
+                            d.child(meaning).child(
+                                div().type_style(ink::LABEL).text_color(rgb(MUTED)).child(
+                                    if known {
+                                        "✓ 아는 뜻  ·  “뜻 다시 표시”라고 말하세요."
+                                    } else {
+                                        "“이 뜻 알아요”라고 말하면 다음에도 이 뜻을 숨겨요."
+                                    },
+                                ),
+                            )
+                        }),
                 );
             }
             let mut actions = row().child(if playing {
@@ -633,7 +644,7 @@ impl Reader {
             } else if !string(m, "status").is_empty() {
                 string(m, "status")
             } else if selected.is_none() {
-                "단어를 누르면 발음과 뜻을 확인할 수 있어요.".to_owned()
+                "단어를 누르면 발음과 뜻이 나와요.  ·  “세 번째 단어 알아요”".to_owned()
             } else {
                 String::new()
             };
@@ -1457,6 +1468,10 @@ fn reader_link_navigation() {
         "이 번.",
         "12번",
         "2번 들어가",
+        "이 뜻 알아요.",
+        "세 번째 단어 알아요",
+        "damaged 알아요",
+        "뜻 다시 표시",
         "helped 연결",
         "이전 연결",
         "다음 연결.",
@@ -1473,6 +1488,8 @@ fn reader_link_navigation() {
         "이거 연결하지 마",
         "연결을 설명하는 문장",
         "내일 연결할까",
+        "나는 이 뜻 알아요",
+        "세 번째 단어 몰라요",
     ] {
         assert!(!super::reader_control(s));
     }

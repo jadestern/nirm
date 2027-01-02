@@ -1407,7 +1407,15 @@ pub(crate) fn reader_control(raw: &str) -> bool {
     static CONNECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(?:[0-9일이삼사오육칠팔구십한두세네첫]+(?:번|번째)(?:덩어리)?(?:들어가|열어줘|읽어줘|듣기|해석)|연결(?:보기|설명|보여줘|해제|알려줘|취소|읽어줘|[0-9일이삼사오육칠팔구십]+번?)?|(?:다음|이전|[a-zA-Z’'-]+|[0-9일이삼사오육칠팔구십한두세네첫]+(?:번|번째)?(?:단어)?)연결(?:보여줘|알려줘|보기)?)$").unwrap()
     });
+    static FEEDBACK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:이뜻|이단어(?:뜻)?|이건|뜻|[A-Za-z’'-]+(?:은|는|뜻)?|[0-9일이삼사오육칠팔구십한두세네첫]+(?:번|번째)?단어|단어[0-9일이삼사오육칠팔구십한두세네첫]+번?)(?:알아요|알아|다시표시(?:해줘)?|다시보여줘)$").unwrap()
+    });
     piece_number(raw)
+        || FEEDBACK.is_match(
+            &raw.trim()
+                .trim_end_matches(['.', '!', '?', '。'])
+                .replace(' ', ""),
+        )
         || CONNECTION.is_match(
             &raw.trim()
                 .trim_end_matches(['.', '!', '?', '。'])
@@ -1441,6 +1449,8 @@ pub(crate) fn reader_control(raw: &str) -> bool {
                 | "들어가"
                 | "한눈에보기"
                 | "힌트"
+                | "문장보기"
+                | "문장듣기"
                 | "해석보기"
                 | "해석보여줘"
                 | "해석숨기기"
