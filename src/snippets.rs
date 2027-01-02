@@ -295,6 +295,7 @@ pub fn panel_action(raw: &str, source: u8) -> bool {
 }
 #[test]
 fn registered_panel_phrases() {
+    assert_eq!(panel_key("상변식.").as_deref(), Some("패널 상변식"));
     for q in [
         "상변식으로",
         "선택한 텍스트를 상변식으로 분석해 줘.",
@@ -320,4 +321,25 @@ fn registered_panel_phrases() {
         None
     );
     assert_eq!(panel_key("분석하지 마. 상변식."), None);
+}
+
+#[test]
+fn short_phrase_reaches_direct_and_panel_listeners() {
+    use std::os::unix::net::UnixDatagram;
+    let dir = std::env::temp_dir().join(format!("nirm-short-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for phrase in ["상변식", "패널 상변식"] {
+        let sock = UnixDatagram::bind(dir.join(phrase)).unwrap();
+        sock.set_nonblocking(true).unwrap();
+        if phrase == "상변식" {
+            assert!(signal_in(&dir, "상변식."));
+        } else {
+            assert!(send_in(&dir, &panel_key("상변식").unwrap(), b"1"));
+        }
+        let mut buf = [0; 2];
+        assert_eq!(sock.recv(&mut buf).unwrap(), 1);
+        assert_eq!(buf[0], b'1');
+        std::fs::remove_file(dir.join(phrase)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
 }
