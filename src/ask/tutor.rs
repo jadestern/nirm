@@ -1,0 +1,559 @@
+//! Reader transport and presentation inside the ordinary Nirm answer panel.
+use super::*;
+use serde_json::Value;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::Arc,
+};
+
+pub(super) struct Reader {
+    socket: Arc<UnixStream>,
+    model: Value,
+    since: Instant,
+    changed: Instant,
+    command: String,
+    pending_voice: String,
+    direction: f32,
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Both);
+    }
+}
+
+pub fn trigger(text: &str) -> bool {
+    crate::snippets::panel_key(text).is_some_and(|name| {
+        matches!(
+            name.as_str(),
+            "패널 구문분석"
+                | "패널 구문분석해줘"
+                | "패널 영어분석"
+                | "패널 상변식"
+                | "패널 상변식으로"
+                | "패널 창변식"
+                | "패널 창변식으로"
+                | "패널 장변식"
+                | "패널 장변식으로"
+        )
+    })
+}
+
+fn connect(source: u8) -> std::io::Result<UnixStream> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or(std::io::ErrorKind::NotFound)?;
+    let mut stream = UnixStream::connect(Path::new(&dir).join("nirm-reader-v1.sock"))?;
+    stream.set_write_timeout(Some(Duration::from_millis(20)))?;
+    stream.write_all(&[source])?;
+    Ok(stream)
+}
+impl Panel {
+    pub fn start_reader(&mut self, source: u8, cx: &mut Context<Self>) {
+        if self.closing() {
+            return;
+        }
+        speech::cancel();
+        self.reader = None;
+        self.bound = None;
+        self.previous = None;
+        self.voice = Default::default();
+        self.selection.clear();
+        self.progress = Default::default();
+        self.question = "상변식 독해".into();
+        self.prompt.clear();
+        self.glide = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        let Ok(stream) = connect(source) else {
+            self.apply(
+                Update::Answer(
+                    "독해 서비스가 꺼져 있어요. 영어 튜터를 시작한 뒤 다시 시도하세요.".into(),
+                ),
+                cx,
+            );
+            return;
+        };
+        self.apply(Update::Answer(String::new()), cx);
+        let socket = Arc::new(stream);
+        let now = Instant::now();
+        self.reader = Some(Reader {
+            socket: socket.clone(),
+            model: serde_json::json!({"busy":true}),
+            since: now,
+            changed: now,
+            command: "원문 확인".into(),
+            pending_voice: String::new(),
+            direction: 0.,
+        });
+        let (tx, rx) = async_channel::bounded(4);
+        let conn = socket.clone();
+        std::thread::spawn(move || {
+            let mut input = BufReader::new(&*conn);
+            loop {
+                let mut line = String::new();
+                if (&mut input).take(2_097_152).read_line(&mut line).is_err()
+                    || !line.ends_with('\n')
+                {
+                    break;
+                }
+                let Ok(data) = serde_json::from_str::<Value>(&line) else {
+                    break;
+                };
+                if tx.send_blocking(data).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            loop {
+                let event = rx.recv().await.ok();
+                let stop = weak
+                    .update(cx, |p, cx| p.accept_reader(&socket, event, cx))
+                    .unwrap_or(true);
+                if stop {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn accept_reader(
+        &mut self,
+        socket: &Arc<UnixStream>,
+        event: Option<Value>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(reader) = self.reader.as_mut() else {
+            return true;
+        };
+        if !Arc::ptr_eq(&reader.socket, socket) {
+            return true;
+        }
+        let Some(data) = event.filter(|v| v["error"].is_null() && v["tokens"].is_array()) else {
+            self.reader = None;
+            speech::cancel();
+            self.apply(Update::Answer("독해 입력을 확인할 수 없어요. 영어 문장을 다시 선택하고 ‘구문 분석’이라고 말씀하세요. 복사한 글은 ‘복사한 내용 구문 분석’으로 요청하세요.".into()),cx);
+            return true;
+        };
+        let now = Instant::now();
+        let moved = data["index"] != reader.model["index"];
+        if data["busy"] == true && (reader.model["busy"] != true || moved) {
+            reader.since = now;
+        }
+        if moved {
+            speech::cancel();
+        }
+        if moved || data["step"] != reader.model["step"] || reader.model["busy"] == true {
+            self.glide = None;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        reader.changed = now;
+        reader.pending_voice = string(&data, "voice");
+        reader.model = data;
+        self.measure = true;
+        cx.notify();
+        false
+    }
+
+    pub(super) fn reader_command(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        if text.is_empty() || text.len() > 1536 || crate::text::warning(text) {
+            return;
+        }
+        speech::cancel();
+        reader.pending_voice.clear();
+        reader.changed = Instant::now();
+        reader.command = text.to_owned();
+        reader.direction = if text.starts_with("이전") {
+            -1.
+        } else if text.starts_with("다음") {
+            1.
+        } else {
+            0.
+        };
+        let line = format!("{}\n", serde_json::json!(text));
+        if (&*reader.socket).write_all(line.as_bytes()).is_err() {
+            self.reader = None;
+            self.apply(Update::Answer("독해 서비스 연결을 확인하세요.".into()), cx);
+        }
+        cx.notify();
+    }
+}
+fn string(data: &Value, k: &str) -> String {
+    data[k].as_str().unwrap_or_default().to_owned()
+}
+fn list<'a>(data: &'a Value, k: &str) -> &'a [Value] {
+    data[k].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn button(
+    id: impl Into<ElementId>,
+    label: String,
+    cmd: String,
+    selected: bool,
+    cx: &Context<Panel>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px_2()
+        .py_1()
+        .rounded(px(7.))
+        .type_style(ink::LABEL)
+        .bg(rgb(if selected { MINT } else { ink::ACTION }))
+        .text_color(rgb(if selected { ink::PANEL } else { ink::TEXT }))
+        .hover(move |s| s.bg(rgb(if selected { 0xa1efdb } else { ink::EDGE })))
+        .on_click(cx.listener(move |p, _, _, cx| p.reader_command(&cmd, cx)))
+        .child(label)
+}
+fn row() -> Div {
+    div().flex().flex_wrap().items_center().gap_1()
+}
+impl Reader {
+    pub(super) fn view(&mut self, reduced: bool, win: &mut Window, cx: &mut Context<Panel>) -> Div {
+        let m = &self.model;
+        let age = self.changed.elapsed().as_secs_f32();
+        let t = if reduced {
+            1.
+        } else {
+            ink::sample(READER_SHIFT, age)
+        };
+        let busy = m["busy"] == true;
+        if !reduced && (age < 0.32 || busy) {
+            win.request_animation_frame();
+        }
+        if !self.pending_voice.is_empty() {
+            let line = std::mem::take(&mut self.pending_voice);
+            let stamp = self.changed;
+            let weak = cx.weak_entity();
+            win.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |p, _| {
+                    if !p.closing() && p.reader.as_ref().is_some_and(|r| r.changed == stamp) {
+                        p.voice.narration = line.clone();
+                        speech::speak(line, false);
+                    }
+                });
+            });
+            win.request_animation_frame();
+        }
+        let index = m["index"].as_u64().unwrap_or(0) + 1;
+        let count = m["count"].as_u64().unwrap_or(0);
+        let step = m["step"].as_u64().unwrap_or(0);
+        let mut page = div().flex().flex_col().flex_shrink_0().gap_2().pt_1();
+        let mut nav = row();
+        if count > 0 {
+            nav = nav.child(
+                div()
+                    .type_style(ink::TITLE)
+                    .text_color(rgb(MINT))
+                    .mr_2()
+                    .child(format!("문장  {index} / {count}")),
+            );
+            if count > 1 {
+                let open = !list(m, "lines").is_empty();
+                nav = nav.child(button(
+                    "overview",
+                    if open {
+                        "문단 접기"
+                    } else {
+                        "전체 원문"
+                    }
+                    .into(),
+                    "전체 원문".into(),
+                    open,
+                    cx,
+                ));
+            }
+            if index > 1 {
+                nav = nav.child(button("prev", "이전".into(), "이전 문장".into(), false, cx));
+            }
+            if index < count {
+                nav = nav.child(button("next", "다음".into(), "다음 문장".into(), false, cx));
+            }
+            if index == count && !busy && m["finished"] != true {
+                nav = nav.child(button(
+                    "done",
+                    "학습 완료".into(),
+                    "학습 완료".into(),
+                    false,
+                    cx,
+                ));
+            }
+            nav = nav.child(button(
+                "listen",
+                "원문 듣기".into(),
+                "반복".into(),
+                false,
+                cx,
+            ));
+            if !list(m, "rows").is_empty() {
+                nav = nav.child(button(
+                    "explain",
+                    "해설 듣기".into(),
+                    "해설 듣기".into(),
+                    false,
+                    cx,
+                ));
+            }
+            nav = nav.child(button(
+                "stop-audio",
+                "정지".into(),
+                "정지".into(),
+                false,
+                cx,
+            ));
+            page = page.child(nav);
+        }
+        for (i, line) in list(m, "lines").iter().enumerate() {
+            let active = i + 1 == index as usize;
+            page = page.child(
+                div()
+                    .id(("line", i))
+                    .cursor_pointer()
+                    .rounded(px(5.))
+                    .p_1()
+                    .text_color(rgb(if active { MINT } else { MUTED }))
+                    .hover(|s| s.bg(rgb(ink::EDGE)))
+                    .child(format!("{}   {}", i + 1, line.as_str().unwrap_or_default()))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.reader_command(&format!("문장 {}", i + 1), cx)
+                    })),
+            );
+        }
+        let mut words = row()
+            .relative()
+            .left(px(self.direction * 14. * (1. - t)))
+            .opacity(0.75 + 0.25 * t);
+        for (i, w) in list(m, "tokens").iter().enumerate() {
+            let active = list(m, "focus").iter().any(|v| *v == i);
+            let label = w.as_str().unwrap_or_default();
+            words = words.child(
+                div()
+                    .id(("token", i))
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .type_style(ink::QUESTION)
+                    .when(active, |d| d.bg(rgb(0x24463c)).text_color(rgb(MINT)))
+                    .hover(|s| s.bg(rgb(ink::EDGE)))
+                    .child(if m["numbers"] == true {
+                        format!("{} {label}", i + 1)
+                    } else {
+                        label.to_string()
+                    })
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.reader_command(&format!("단어 {}", i + 1), cx)
+                    })),
+            );
+        }
+        page = page.child(words);
+        let mut state = row().type_style(ink::LABEL).text_color(rgb(MUTED));
+        if busy {
+            let secs = self.since.elapsed().as_secs();
+            let label = if count == 0 {
+                "선택한 문장 확인 중"
+            } else if m["mode"] == "lookup" {
+                "뜻 조회 중"
+            } else if m["mode"] == "candidates" {
+                "표현 확인 중"
+            } else if secs >= 20 {
+                "분석이 길어지고 있어요"
+            } else {
+                "분석 중"
+            };
+            let pulse = if reduced {
+                1.
+            } else {
+                ink::sample(GLIDE, self.since.elapsed().as_secs_f32() % 1.4)
+            };
+            state = state
+                .child(
+                    div()
+                        .text_color(rgb(MINT))
+                        .opacity(0.35 + 0.65 * pulse)
+                        .child("●"),
+                )
+                .child(format!("{label}  {secs}초"));
+            if count != 0 {
+                state = state.child(button(
+                    "cancel",
+                    "분석 취소".into(),
+                    "분석 취소".into(),
+                    false,
+                    cx,
+                ));
+            }
+        }
+        if m["retry"] == true {
+            state = state.child(button(
+                "retry",
+                "다시 시도".into(),
+                "다시 시도".into(),
+                true,
+                cx,
+            ));
+        }
+        if count != 0 && !busy && list(m, "rows").is_empty() && m["retry"] != true {
+            state = state.child(button("analyze", "분석".into(), "분석".into(), true, cx));
+        }
+        if count > 0 && (reduced || age < 1.4) && self.command != "원문 확인" {
+            state = state.child(
+                div()
+                    .text_color(rgb(MINT))
+                    .opacity(0.55 + 0.45 * t)
+                    .child(self.command.clone()),
+            );
+            if !reduced {
+                win.request_animation_frame();
+            }
+        }
+        let status = string(m, "status");
+        let saved = string(m, "saved");
+        page = page.child(
+            state
+                .child(status.clone())
+                .when(!saved.is_empty() && saved != status, |d| d.child(saved)),
+        );
+
+        let mut options = row();
+        for (i, opt) in list(m, "options").iter().enumerate() {
+            options = options.child(button(
+                ("choice", i),
+                opt.as_str().unwrap_or_default().to_owned(),
+                format!("후보 {}", i + 1),
+                false,
+                cx,
+            ));
+        }
+        if !list(m, "options").is_empty() {
+            page = page.child(options);
+        }
+        if list(m, "rows").is_empty() {
+            return page;
+        }
+        let mut tabs = row();
+        for (i, title) in ["끊어 읽기", "성분과 연결", "성분 순 해석", "자연스러운 뜻"]
+            .iter()
+            .enumerate()
+        {
+            tabs = tabs.child(button(
+                ("step", i),
+                title.to_string(),
+                title.to_string(),
+                step == i as u64,
+                cx,
+            ));
+        }
+        if step != 3 {
+            let core = m["core"] == true;
+            tabs = tabs.child(button(
+                "core",
+                if core { "전체 보기" } else { "핵심만" }.into(),
+                if core {
+                    "전체 문장 보기"
+                } else {
+                    "핵심"
+                }
+                .into(),
+                core,
+                cx,
+            ));
+        }
+        page = page.child(tabs);
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .relative()
+            .top(px(6. * (1. - t)))
+            .opacity(0.65 + 0.35 * t);
+        if step == 3 {
+            return page.child(
+                content
+                    .child(div().type_style(ink::QUESTION).child(string(m, "natural")))
+                    .child(string(m, "key")),
+            );
+        }
+        if step == 1 {
+            content = content.child(
+                div()
+                    .type_style(ink::LABEL)
+                    .text_color(rgb(MINT))
+                    .child(string(m, "key")),
+            );
+            let mut links = row();
+            for (i, _) in list(m, "links").iter().enumerate() {
+                let label = format!("연결 {}", i + 1);
+                links = links.child(button(("link", i), label.clone(), label, m["ref"] == i, cx));
+            }
+            if !list(m, "links").is_empty() {
+                content = content.child(links).child(string(m, "note"));
+            }
+        }
+        for c in list(m, "rows") {
+            let i = c["index"].as_u64().unwrap_or_default() as usize;
+            let mut part = div()
+                .id(("part", i))
+                .rounded(px(7.))
+                .py_1()
+                .px_2()
+                .bg(rgb(if c["active"] == true {
+                    0x24463c
+                } else {
+                    ink::ACTION
+                }))
+                .child(string(c, "text"));
+            if step == 1 {
+                part = part
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(ink::EDGE)))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.reader_command(&format!("내부 구조 {}", i + 1), cx)
+                    }))
+                    .child(
+                        div()
+                            .type_style(ink::LABEL)
+                            .text_color(rgb(MINT))
+                            .child(format!(
+                                "{}   {}   {}",
+                                string(c, "role"),
+                                string(c, "link"),
+                                if list(c, "detail").is_empty() {
+                                    "＋"
+                                } else {
+                                    "−"
+                                }
+                            )),
+                    );
+                for v in list(c, "detail") {
+                    part = part.child(
+                        div()
+                            .type_style(ink::LABEL)
+                            .text_color(rgb(MUTED))
+                            .child(v.as_str().unwrap_or_default().to_owned()),
+                    );
+                }
+            } else if step == 2 {
+                part = part.child(div().text_color(rgb(MINT)).child(string(c, "gloss")));
+            }
+            content = content.child(part);
+        }
+        page.child(content)
+    }
+}
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn reader_triggers_are_explicit() {
+    for q in [
+        "구문 분석.",
+        "구문분석해 줘",
+        "선택한 문장을 상변식으로 분석해 줘.",
+    ] {
+        assert!(trigger(q));
+    }
+    for q in ["분석", "이거 분석하지 마", "구문 분석 말고 요약"] {
+        assert!(!trigger(q));
+    }
+}

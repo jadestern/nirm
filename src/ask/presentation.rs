@@ -104,6 +104,39 @@ impl Panel {
                 if cmd.is_empty() {
                     return;
                 }
+                if self.phase == Phase::Answer
+                    && !HUB.with_borrow(|h| h.picker.is_some())
+                    && let Some(dir) = reading::direction(&cmd)
+                {
+                    if self.scroll.max_offset().y <= px(0.) {
+                        self.mic_state("전체가 보입니다", cx);
+                    } else {
+                        self.turn_page(dir, cx);
+                    }
+                    return;
+                }
+                if self.reader.is_some()
+                    && !matches!(
+                        cmd.as_str(),
+                        "잠깐듣지마" | "듣기중지" | "닫기" | "창닫기" | "다음페이지" | "이전페이지"
+                    )
+                    && !matches!(v["control"].as_str(), Some("close" | "pause"))
+                {
+                    if !self.voice.voiced
+                        || !self.voice.narration.replace(' ', "").contains(&cmd)
+                        || matches!(cmd.as_str(), "정지" | "분석" | "반복" | "다음")
+                    {
+                        let action = match v["control"].as_str() {
+                            Some("repeat") => "반복",
+                            Some("stop") => "정지",
+                            _ => text.as_str(),
+                        };
+                        if action.chars().any(|c| ('가'..='힣').contains(&c)) {
+                            self.reader_command(action, cx);
+                        }
+                    }
+                    return;
+                }
                 if self.voice.voiced
                     && (self.answer.replace(' ', "").contains(&cmd)
                         || self.voice.narration.replace(' ', "").contains(&cmd))

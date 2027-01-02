@@ -298,7 +298,7 @@ fn exact_local_phrase() {
 
 // Panel consumers opt in with a separate socket. Only the source selector is sent.
 // Never route a quote, a selected passage, or an approval as a shortcut.
-fn panel_key(raw: &str) -> Option<String> {
+pub(crate) fn panel_key(raw: &str) -> Option<String> {
     if text::warning(raw) || raw.len() > 512 {
         return None;
     }

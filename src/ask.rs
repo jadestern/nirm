@@ -18,6 +18,8 @@ mod screen;
 mod selection;
 pub(crate) mod speech;
 mod threads;
+mod tutor;
+pub use tutor::trigger as reader_trigger;
 mod weather;
 use agent::Update;
 use gpui::{
@@ -66,10 +68,12 @@ pub struct Panel {
     phase: Phase,
     draft: String,
     selection: selection::Selection,
+    reader: Option<tutor::Reader>,
     handed_off: bool,
     prompt: String,
     bullets: Option<bool>,
     scroll: ScrollHandle,
+    glide: Option<Task<()>>,
     question: String,
     inline: Option<inline::Inline>,
     surface: Option<a2ui::Surface>,
@@ -85,6 +89,7 @@ impl Panel {
     pub fn open(cx: &mut App) -> Task<anyhow::Result<WindowHandle<Self>>> {
         let screen = cx
             .primary_display()
+            .or_else(|| cx.displays().into_iter().next())
             .map(|d| d.bounds().size)
             .unwrap_or(size(px(1024.), px(768.)));
         let bounds = Bounds::centered(None, reading::envelope(screen), cx);
@@ -132,10 +137,12 @@ impl Panel {
                         changed: Instant::now(),
                         draft: String::new(),
                         selection: Default::default(),
+                        reader: None,
                         handed_off: false,
                         prompt: String::new(),
                         bullets: None,
                         scroll: ScrollHandle::new(),
+                        glide: None,
                         question: String::new(),
                         inline: None,
                         surface: None,
@@ -150,6 +157,9 @@ impl Panel {
             },
         )
     }
+    pub fn reading_active(&self) -> bool {
+        self.reader.is_some()
+    }
     pub fn closing(&self) -> bool {
         self.departure.active()
     }
@@ -158,6 +168,8 @@ impl Panel {
             return;
         }
         speech::cancel();
+        self.glide = None;
+        self.reader = None;
         threads::discard_standby();
         HUB.with_borrow_mut(|h| {
             h.recent = None;
@@ -197,6 +209,8 @@ impl Panel {
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
+        self.glide = None;
+        self.reader = None;
         HUB.with_borrow_mut(|h| {
             h.recent = None;
             h.listen = false;
@@ -294,6 +308,13 @@ impl Panel {
         } else {
             b'1'
         };
+        if reader_trigger(&self.question)
+            || (self.question.trim_end_matches(['.', '!', '?']).trim() == "분석"
+                && !self.selection.text.is_empty())
+        {
+            self.start_reader(if self.selection.clipboard { b'C' } else { b'S' }, cx);
+            return true;
+        }
         if !crate::snippets::panel_action(&self.question, source) {
             return false;
         }
@@ -573,7 +594,9 @@ impl Render for Panel {
             ""
         };
         let guide = HUB.with_borrow(|h| h.guide.as_ref().map(|g| g.label.clone()));
-        let title = if let Some(label) = &guide {
+        let title = if self.reader.is_some() {
+            "니름   ·   상변식 독해".into()
+        } else if let Some(label) = &guide {
             format!("화면 안내 · {label}")
         } else {
             format!("니름 AI   ·   {status}{suffix}")
@@ -618,7 +641,7 @@ impl Render for Panel {
             460.
         } else if !answer {
             ink::WIDTH
-        } else if self.progress.expanded {
+        } else if self.progress.expanded || self.reader.is_some() {
             760.
         } else if let Some(ui) = &self.surface {
             ui.preferred_width()
@@ -677,8 +700,10 @@ impl Render for Panel {
             win.set_input_region(Some(&regions));
             self.region = regions;
         }
-        let paging =
-            self.phase == Phase::Answer && measured + ink::HEADER + ink::FOOTER + 14. > cap;
+        let paging = self.phase == Phase::Answer
+            && measured + ink::HEADER + ink::FOOTER + 22. > cap
+            && h >= cap
+            && self.scroll.max_offset().y > px(0.);
         if std::mem::take(&mut self.measure)
             || (!self.reduced
                 && (self.closing()
@@ -789,7 +814,9 @@ impl Render for Panel {
             );
         }
         let writing = working && !speech::display(&self.progress.preview).is_empty();
-        if showing_result {
+        if let Some(reader) = &mut self.reader {
+            body = body.child(reader.view(self.reduced, win, cx));
+        } else if showing_result {
             body = body.child(
                 div()
                     .type_style(ink::LABEL)
@@ -1020,11 +1047,27 @@ impl Render for Panel {
             )
         } else {
             div().actions().child(if paging {
-                "오른쪽 Ctrl · 다음 페이지 / 이전 페이지"
+                "위로 · 아래로 · 맨 위로 · 맨 아래로"
             } else {
                 hint
             })
         };
+        if paging && self.reader.is_some() {
+            let mut buttons = div().flex().gap_3();
+            for (id, label, dir) in [("page-up", "↑ 위로", -1.), ("page-down", "↓ 아래로", 1.)]
+            {
+                buttons = buttons.child(
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .text_color(rgb(MINT))
+                        .py_1()
+                        .child(label)
+                        .on_click(cx.listener(move |p, _, _, cx| p.turn_page(dir, cx))),
+                );
+            }
+            footer = footer.child(buttons);
+        }
         if self.voice.held.is_some() {
             footer = footer.child(
                 div()
@@ -1209,15 +1252,19 @@ impl Render for Panel {
                                     .text_color(rgb(MINT))
                                     .child(title)
                                     .child(div().flex_1())
-                                    .when(showing_result || self.phase == Phase::Approval, |bar| {
-                                        bar.child(
-                                            div()
-                                                .mr_3()
-                                                .type_style(ink::LABEL)
-                                                .text_color(rgb(MUTED))
-                                                .child(self.progress.time()),
-                                        )
-                                    })
+                                    .when(
+                                        (showing_result && self.reader.is_none())
+                                            || self.phase == Phase::Approval,
+                                        |bar| {
+                                            bar.child(
+                                                div()
+                                                    .mr_3()
+                                                    .type_style(ink::LABEL)
+                                                    .text_color(rgb(MUTED))
+                                                    .child(self.progress.time()),
+                                            )
+                                        },
+                                    )
                                     .child(
                                         div()
                                             .id("close")
@@ -1330,4 +1377,23 @@ fn wake() {
     if let Some(tx) = WAKE.get() {
         let _ = tx.try_send(());
     }
+}
+
+pub(crate) fn reader_control(raw: &str) -> bool {
+    reading::direction(raw).is_some()
+        || matches!(
+            raw.trim()
+                .trim_end_matches(['.', '!', '?', '。'])
+                .replace(' ', "")
+                .as_str(),
+            "분석"
+                | "구문분석"
+                | "다음"
+                | "이전"
+                | "반복"
+                | "정지"
+                | "분석취소"
+                | "학습완료"
+                | "표현보기"
+        )
 }

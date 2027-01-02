@@ -56,6 +56,12 @@ fn main() {
     );
     if std::env::args().nth(1).as_deref() == Some("--rust") {
         track(
+            "READER_SHIFT",
+            timeline!(
+                at 0. => 0.25, animate 0. => 1., Easing::CubicBezier(0.21, 0.68, 0.28, 1.)
+            ),
+        );
+        track(
             "BLOOM",
             timeline!(
                 at 0. => 0.45, animate 0. => 1., Easing::Spring { mass: 1., stiffness: 315., damping: 26. }

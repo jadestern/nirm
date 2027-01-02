@@ -169,10 +169,33 @@ impl Voice {
         }
         if !self.presenting && Instant::now() >= self.retry {
             self.serial += 1;
+            let mut hints = crate::snippets::hints(None, true);
+            if self
+                .panel
+                .is_some_and(|h| h.read_with(cx, |p, _| p.reading_active()).unwrap_or(false))
+            {
+                hints.splice(
+                    0..0,
+                    [
+                        "분석",
+                        "다음 문장",
+                        "반복",
+                        "표현 보기",
+                        "핵심만 보기",
+                        "성분 순 해석",
+                        "학습 완료",
+                        "내부 구조",
+                        "자연스러운 뜻",
+                        "분석 취소",
+                    ]
+                    .map(String::from),
+                );
+                hints.truncate(crate::snippets::MAX_HINTS);
+            }
             writeln!(
                 self.stdin,
                 "{}",
-                json!({"op":"present","shortcut_hints":crate::snippets::hints(None,true),"live":true,"epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지"]})
+                json!({"op":"present","shortcut_hints":hints,"live":true,"epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지","위로","아래로","맨 위로","맨 아래로","스크롤 내려 줘","스크롤 올려 줘"]})
             )?;
             self.presenting = true;
             self.sync();
@@ -419,12 +442,46 @@ impl Voice {
         }
         if !missing && !t.blocked && t.mode == Mode::Push && !t.formatting.raw {
             let raw = t.lines.join(" ");
-            if t.snippets.expand(&raw).is_none()
-                && desktop::focus(&self.bus) == t.context
-                && crate::snippets::signal(&raw)
-            {
-                self.idle(cx);
-                return;
+            if t.snippets.expand(&raw).is_none() && desktop::focus(&self.bus) == t.context {
+                if let Some(h) = self.panel
+                    && h.read_with(cx, |p, _| p.reading_active() && !p.closing())
+                        .unwrap_or(false)
+                    && crate::ask::reader_control(&raw)
+                {
+                    self.idle(cx);
+                    let _ = h.update(cx, |p, w, cx| {
+                        p.present(&json!({"kind":"final","text":raw}), w, cx)
+                    });
+                    return;
+                }
+                if crate::ask::reader_trigger(&raw) {
+                    self.idle(cx);
+                    if self
+                        .panel
+                        .is_none_or(|h| h.read_with(cx, |p, _| p.closing()).unwrap_or(true))
+                    {
+                        self.panel = cx.update(crate::ask::Panel::open).await.ok();
+                    }
+                    if let Some(h) = self.panel {
+                        let _ = h.update(cx, |p, _, cx| {
+                            p.start_reader(
+                                if raw.contains("복사한") {
+                                    b'C'
+                                } else {
+                                    b'S'
+                                },
+                                cx,
+                            )
+                        });
+                    } else {
+                        notify("니름 독해 패널을 열 수 없습니다.");
+                    }
+                    return;
+                }
+                if crate::snippets::signal(&raw) {
+                    self.idle(cx);
+                    return;
+                }
             }
         }
         if !missing
