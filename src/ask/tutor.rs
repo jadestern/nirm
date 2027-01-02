@@ -490,6 +490,7 @@ impl Reader {
             .pt_1();
         let cursor = m["cursor"].as_u64().map(|n| n as usize);
         let guided = cursor.is_some() && !list(m, "pieces").is_empty();
+        let waiting = busy && list(m, "rows").is_empty() && m["mode"] == "syntax";
         let simple = m["compact"] == true && !list(m, "rows").is_empty();
         let deep = m["depth"].as_u64().unwrap_or(0) > 0;
         let playing = speech::busy();
@@ -510,7 +511,7 @@ impl Reader {
         }
 
         if count > 0 {
-            if !simple || !deep && count > 1 {
+            if (!simple && !waiting) || (!deep && count > 1) {
                 nav = nav.child(
                     div()
                         .type_style(ink::TITLE)
@@ -618,7 +619,7 @@ impl Reader {
                     cx,
                 ));
             }
-            if playing || !simple {
+            if playing {
                 nav = nav.child(button(
                     "stop-audio",
                     if playing {
@@ -658,7 +659,14 @@ impl Reader {
                     })),
             );
         }
-        if !simple {
+        if waiting {
+            let sentence = list(m, "tokens")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            page = page.child(div().type_style(ink::QUESTION).child(sentence));
+        } else if !simple {
             let mut words = row()
                 .relative()
                 .left(px(self.direction * 14. * (1. - t)))
@@ -702,8 +710,6 @@ impl Reader {
                 "뜻 조회 중"
             } else if m["mode"] == "candidates" {
                 "표현 확인 중"
-            } else if secs >= 20 {
-                "분석이 길어지고 있어요"
             } else {
                 "분석 중"
             };
@@ -729,6 +735,9 @@ impl Reader {
                     cx,
                 ));
             }
+        }
+        if waiting {
+            return page.child(state);
         }
         if m["retry"] == true {
             state = state.child(button(
