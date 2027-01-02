@@ -148,7 +148,12 @@ impl Panel {
         if moved {
             speech::cancel();
         }
-        if moved || data["step"] != reader.model["step"] || reader.model["busy"] == true {
+        if moved
+            || data["depth"] != reader.model["depth"]
+            || data["compact"] != reader.model["compact"]
+            || data["step"] != reader.model["step"]
+            || reader.model["busy"] == true
+        {
             self.glide = None;
             if data["step"] == 3 && data["ref"].is_null() {
                 self.scroll.scroll_to_bottom();
@@ -178,7 +183,23 @@ impl Panel {
         if text.is_empty() || text.len() > 1536 || crate::text::warning(text) {
             return;
         }
-        speech::cancel();
+        if matches!(
+            text.trim_end_matches(['.', '!', '?'])
+                .replace(' ', "")
+                .as_str(),
+            "정지"
+                | "멈춰"
+                | "소리끄기"
+                | "다음"
+                | "다음문장"
+                | "이전문장"
+                | "뒤로"
+                | "처음으로"
+                | "학습완료"
+        ) || text.contains("들어가")
+        {
+            speech::cancel();
+        }
         reader.pending_voice.clear();
         reader.changed = Instant::now();
         reader.command = text.to_owned();
@@ -235,7 +256,12 @@ impl Role {
             || matches!(name, "O" | "C" | "OC" | "IO" | "DO")
         {
             Self::Object
-        } else if name.contains("부사") || name.contains("수식") || matches!(name, "A" | "M") {
+        } else if name.contains("부사")
+            || name.contains("수식")
+            || name.contains("분사절")
+            || name.contains("분사구문")
+            || matches!(name, "A" | "M")
+        {
             Self::Modifier
         } else if name.contains("주어") || name.contains("관계사") || name == "S" {
             Self::Subject
@@ -296,6 +322,25 @@ fn row() -> Div {
     div().flex().flex_wrap().items_center().gap_1()
 }
 
+fn short_role(data: &Value, key: &str) -> String {
+    let label = string(data, key);
+    label
+        .split(['(', '（', '·', ':'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+fn piece_badge(data: &Value, form: &str, role: &str) -> Div {
+    let form = short_role(data, form);
+    let role = short_role(data, role);
+    let label = if form.is_empty() || form == role {
+        role.clone()
+    } else {
+        format!("{form} · {role}")
+    };
+    Role::parse(&role).badge(label)
+}
 fn next_link(ids: &[usize], locked: Option<usize>) -> Option<usize> {
     match ids.iter().position(|id| Some(*id) == locked) {
         Some(i) => ids.get(i + 1).copied(),
@@ -421,10 +466,11 @@ impl Reader {
             let stamp = self.changed;
             let weak = cx.weak_entity();
             win.on_next_frame(move |_, cx| {
-                let _ = weak.update(cx, |p, _| {
+                let _ = weak.update(cx, |p, cx| {
                     if !p.closing() && p.reader.as_ref().is_some_and(|r| r.changed == stamp) {
                         p.voice.narration = line.clone();
                         speech::read_tutor(line);
+                        cx.notify();
                     }
                 });
             });
@@ -441,53 +487,128 @@ impl Reader {
             .flex_shrink_0()
             .gap_2()
             .pt_1();
+        let cursor = m["cursor"].as_u64().map(|n| n as usize);
+        let guided = cursor.is_some() && !list(m, "pieces").is_empty();
+        let simple = m["compact"] == true && !list(m, "rows").is_empty();
+        let deep = m["depth"].as_u64().unwrap_or(0) > 0;
+        let playing = speech::busy();
+        if playing {
+            win.request_animation_frame();
+        }
         let mut nav = row();
-        if count > 0 {
-            nav = nav.child(
-                div()
-                    .type_style(ink::TITLE)
-                    .text_color(rgb(MINT))
-                    .mr_2()
-                    .child(format!("문장  {index} / {count}")),
-            );
-            if count > 1 {
-                let open = !list(m, "lines").is_empty();
-                nav = nav.child(button(
-                    "overview",
-                    if open {
-                        "문단 접기"
-                    } else {
-                        "전체 원문"
-                    }
-                    .into(),
-                    "전체 원문".into(),
-                    open,
+        if simple && deep {
+            nav = nav
+                .child(button("back", "‹ 뒤로".into(), "뒤로".into(), false, cx))
+                .child(button(
+                    "root",
+                    "문장 전체".into(),
+                    "처음으로".into(),
+                    false,
                     cx,
                 ));
+        }
+
+        if count > 0 {
+            if !simple || !deep && count > 1 {
+                nav = nav.child(
+                    div()
+                        .type_style(ink::TITLE)
+                        .text_color(rgb(MINT))
+                        .mr_2()
+                        .child(format!("문장  {index} / {count}")),
+                );
+                if count > 1 {
+                    let open = !list(m, "lines").is_empty();
+                    nav = nav.child(button(
+                        "overview",
+                        if open {
+                            "문단 접기"
+                        } else {
+                            "전체 원문"
+                        }
+                        .into(),
+                        "전체 원문".into(),
+                        open,
+                        cx,
+                    ));
+                }
+                if index > 1 {
+                    nav = nav.child(button("prev", "이전".into(), "이전 문장".into(), false, cx));
+                }
+                if index < count {
+                    nav = nav.child(button("next", "다음".into(), "다음 문장".into(), false, cx));
+                }
+                if index == count && !busy && m["finished"] != true {
+                    nav = nav.child(button(
+                        "done",
+                        "학습 완료".into(),
+                        "학습 완료".into(),
+                        false,
+                        cx,
+                    ));
+                }
             }
-            if index > 1 {
-                nav = nav.child(button("prev", "이전".into(), "이전 문장".into(), false, cx));
-            }
-            if index < count {
-                nav = nav.child(button("next", "다음".into(), "다음 문장".into(), false, cx));
-            }
-            if index == count && !busy && m["finished"] != true {
+            {
                 nav = nav.child(button(
-                    "done",
-                    "학습 완료".into(),
-                    "학습 완료".into(),
+                    "listen",
+                    if simple && guided {
+                        "▶ 듣기"
+                    } else if simple && deep {
+                        "▶ 이 부분 듣기"
+                    } else {
+                        "▶ 원문 듣기"
+                    }
+                    .into(),
+                    if simple && guided {
+                        "낭독"
+                    } else if simple && deep {
+                        "이 부분 듣기"
+                    } else {
+                        "원문 듣기"
+                    }
+                    .into(),
                     false,
                     cx,
                 ));
             }
-            nav = nav.child(button(
-                "listen",
-                "원문 듣기".into(),
-                "반복".into(),
-                false,
-                cx,
-            ));
-            if !list(m, "rows").is_empty() {
+            if simple {
+                if !list(m, "pieces").is_empty() {
+                    let mode = if guided {
+                        "한눈에 보기"
+                    } else {
+                        "순서대로"
+                    };
+                    nav = nav.child(button("guided", mode.into(), mode.into(), false, cx));
+                }
+                let reveal = if m["revealed"] == true {
+                    "해석 숨기기"
+                } else {
+                    "해석 보기"
+                };
+                nav = nav.child(button(
+                    "reveal",
+                    reveal.into(),
+                    reveal.into(),
+                    m["revealed"] == true,
+                    cx,
+                ));
+                if !deep && !guided {
+                    nav = nav.child(button(
+                        "more",
+                        "상세 보기".into(),
+                        "상세 보기".into(),
+                        false,
+                        cx,
+                    ));
+                }
+            } else if !list(m, "rows").is_empty() {
+                nav = nav.child(button(
+                    "compact",
+                    "덩어리 보기".into(),
+                    "덩어리 보기".into(),
+                    true,
+                    cx,
+                ));
                 nav = nav.child(button(
                     "explain",
                     "해설 듣기".into(),
@@ -496,14 +617,29 @@ impl Reader {
                     cx,
                 ));
             }
-            nav = nav.child(button(
-                "stop-audio",
-                "정지".into(),
-                "정지".into(),
-                false,
-                cx,
-            ));
+            if playing || !simple {
+                nav = nav.child(button(
+                    "stop-audio",
+                    if playing {
+                        "■ 낭독 정지"
+                    } else {
+                        "정지"
+                    }
+                    .into(),
+                    "정지".into(),
+                    false,
+                    cx,
+                ));
+            }
             page = page.child(nav);
+            if speech::reader_failed() {
+                page = page.child(
+                    div()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(ink::WARNING))
+                        .child("낭독을 시작할 수 없어요. 음소거와 오디오 출력을 확인하세요."),
+                );
+            }
         }
         for (i, line) in list(m, "lines").iter().enumerate() {
             let active = i + 1 == index as usize;
@@ -521,39 +657,41 @@ impl Reader {
                     })),
             );
         }
-        let mut words = row()
-            .relative()
-            .left(px(self.direction * 14. * (1. - t)))
-            .opacity(0.75 + 0.25 * t);
-        for (i, w) in list(m, "tokens").iter().enumerate() {
-            let active = links.active.map_or_else(
-                || list(m, "focus").iter().any(|v| *v == i),
-                |id| links.by_word[i].contains(&id),
-            );
-            let label = w.as_str().unwrap_or_default();
-            words = words.child(
-                div()
-                    .id(("token", i))
-                    .cursor_pointer()
-                    .rounded(px(4.))
-                    .type_style(ink::QUESTION)
-                    .when(active, |d| {
-                        d.bg(rgb(0x24463c))
-                            .text_color(rgb(links.active.map(link_color).unwrap_or(MINT)))
-                            .underline()
-                    })
-                    .hover(|s| s.bg(rgb(ink::EDGE)))
-                    .child(if m["numbers"] == true {
-                        format!("{} {label}", i + 1)
-                    } else {
-                        label.to_string()
-                    })
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.reader_command(&format!("단어 {}", i + 1), cx)
-                    })),
-            );
+        if !simple {
+            let mut words = row()
+                .relative()
+                .left(px(self.direction * 14. * (1. - t)))
+                .opacity(0.75 + 0.25 * t);
+            for (i, w) in list(m, "tokens").iter().enumerate() {
+                let active = links.active.map_or_else(
+                    || list(m, "focus").iter().any(|v| *v == i),
+                    |id| links.by_word[i].contains(&id),
+                );
+                let label = w.as_str().unwrap_or_default();
+                words = words.child(
+                    div()
+                        .id(("token", i))
+                        .cursor_pointer()
+                        .rounded(px(4.))
+                        .type_style(ink::QUESTION)
+                        .when(active, |d| {
+                            d.bg(rgb(0x24463c))
+                                .text_color(rgb(links.active.map(link_color).unwrap_or(MINT)))
+                                .underline()
+                        })
+                        .hover(|s| s.bg(rgb(ink::EDGE)))
+                        .child(if m["numbers"] == true {
+                            format!("{} {label}", i + 1)
+                        } else {
+                            label.to_string()
+                        })
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.reader_command(&format!("단어 {}", i + 1), cx)
+                        })),
+                );
+            }
+            page = page.child(words);
         }
-        page = page.child(words);
         let mut state = row().type_style(ink::LABEL).text_color(rgb(MUTED));
         if busy {
             let secs = self.since.elapsed().as_secs();
@@ -603,7 +741,7 @@ impl Reader {
         if count != 0 && !busy && list(m, "rows").is_empty() && m["retry"] != true {
             state = state.child(button("analyze", "분석".into(), "분석".into(), true, cx));
         }
-        if count > 0 && (reduced || age < 1.4) && self.command != "원문 확인" {
+        if !simple && count > 0 && (reduced || age < 1.4) && self.command != "원문 확인" {
             state = state.child(
                 div()
                     .text_color(rgb(MINT))
@@ -615,6 +753,177 @@ impl Reader {
             }
         }
         let status = string(m, "status");
+        if simple {
+            if busy
+                || m["retry"] == true
+                || !matches!(status.as_str(), "" | "분석 완료" | "낭독을 멈췄어요.")
+            {
+                page = page.child(state.child(status));
+            }
+            if deep {
+                page = page.child(
+                    row()
+                        .child(piece_badge(m, "parent_form", "parent_role"))
+                        .child(div().type_style(ink::QUESTION).child(string(m, "parent"))),
+                );
+                if !string(m, "parent_gloss").is_empty() {
+                    page = page.child(div().text_color(rgb(MINT)).child(string(m, "parent_gloss")));
+                }
+                if !string(m, "reason").is_empty() {
+                    page = page.child(
+                        div()
+                            .type_style(ink::LABEL)
+                            .text_color(rgb(MUTED))
+                            .child(string(m, "reason")),
+                    );
+                }
+            }
+            if !string(m, "answer").is_empty() {
+                page = page.child(div().text_color(rgb(MINT)).child(string(m, "answer")));
+            }
+            let mut pieces = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .opacity(0.75 + t * 0.25)
+                .relative()
+                .top(px(5. * (1. - t)));
+            for (i, c) in list(m, "pieces").iter().enumerate() {
+                let role = Role::parse(&string(c, "role"));
+                let current = cursor == Some(i);
+                let (_, accent) = role.colors();
+                pieces = pieces.child(
+                    div()
+                        .id(("piece", i))
+                        .opacity(if cursor.is_some_and(|n| i > n) {
+                            0.48
+                        } else {
+                            1.
+                        })
+                        .border_1()
+                        .border_color(rgb(if current { MINT } else { ink::ACTION }))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .py_2()
+                        .px_3()
+                        .rounded(px(8.))
+                        .bg(rgb(ink::ACTION))
+                        .hover(|s| s.bg(rgb(ink::EDGE)))
+                        .child(
+                            div()
+                                .type_style(ink::LABEL)
+                                .text_color(rgb(MUTED))
+                                .child(format!("{}", i + 1)),
+                        )
+                        .child(piece_badge(c, "form", "role"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_color(rgb(if role == Role::Verb {
+                                            accent
+                                        } else {
+                                            ink::TEXT
+                                        }))
+                                        .when(role == Role::Verb, |d| {
+                                            d.font_weight(FontWeight::BOLD)
+                                        })
+                                        .child(string(c, "text")),
+                                )
+                                .when(current && !string(m, "cue").is_empty(), |d| {
+                                    let axis = string(c, "axis");
+                                    let hint = if axis.is_empty() {
+                                        string(m, "cue")
+                                    } else {
+                                        format!("{axis} 덩어리  ·  {}", string(m, "cue"))
+                                    };
+                                    d.child(
+                                        div()
+                                            .mt_1()
+                                            .type_style(ink::LABEL)
+                                            .text_color(rgb(MINT))
+                                            .child(hint),
+                                    )
+                                })
+                                .when(!string(c, "gloss").is_empty(), |d| {
+                                    d.child(div().text_color(rgb(MINT)).child(string(c, "gloss")))
+                                }),
+                        )
+                        .child(div().text_color(rgb(MUTED)).child("›"))
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.reader_command(&format!("{}번 들어가", i + 1), cx)
+                        })),
+                );
+            }
+            page = page.child(pieces);
+            if let Some(i) = cursor.filter(|_| guided) {
+                let n = list(m, "pieces").len();
+                let mut bar = row();
+                if i > 0 {
+                    bar = bar.child(button(
+                        "before-piece",
+                        "‹ 이전".into(),
+                        "이전 덩어리".into(),
+                        false,
+                        cx,
+                    ));
+                }
+                bar = bar
+                    .child(
+                        div()
+                            .type_style(ink::LABEL)
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} / {n}", i + 1)),
+                    )
+                    .child(button(
+                        "enter-piece",
+                        "들어가".into(),
+                        "들어가".into(),
+                        false,
+                        cx,
+                    ));
+                if i + 1 < n {
+                    bar = bar.child(button(
+                        "next-piece",
+                        "다음 ›".into(),
+                        "다음 덩어리".into(),
+                        true,
+                        cx,
+                    ));
+                } else if deep {
+                    bar = bar.child(button(
+                        "return-parent",
+                        "위로 돌아가기".into(),
+                        "뒤로".into(),
+                        true,
+                        cx,
+                    ));
+                } else {
+                    bar = bar.child(button(
+                        "end-sequence",
+                        "한눈에 보기".into(),
+                        "한눈에 보기".into(),
+                        true,
+                        cx,
+                    ));
+                }
+                page = page.child(bar);
+            } else if !list(m, "pieces").is_empty() {
+                page = page.child(div().type_style(ink::LABEL).text_color(rgb(MUTED)).child(
+                    if deep {
+                        "“1번 들어가”  ·  “뒤로”  ·  “처음으로”"
+                    } else {
+                        "어려운 덩어리를 누르거나 “1번 들어가”라고 말하세요."
+                    },
+                ));
+            }
+            return page;
+        }
         let saved = string(m, "saved");
         page = page.child(
             state

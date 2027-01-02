@@ -8,6 +8,10 @@ use std::{
 };
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static MUTED: AtomicBool = AtomicBool::new(false);
+static READER_FAILED: AtomicBool = AtomicBool::new(false);
+pub fn reader_failed() -> bool {
+    READER_FAILED.load(Ordering::Acquire)
+}
 static BUSY: AtomicU64 = AtomicU64::new(0);
 pub const GUIDE: &str = r#"최종 답변은 아래 순서를 지킨다. 화면 형식과 관계없이 첫 줄과 마지막 줄은 필수이며 코드 블록 밖에 쓴다.
 <say>검증된 핵심 결론 한 문장만 자연스러운 한국어 존댓말로. 가급적 40자 이내. 단순 계산·시간 확인은 질문을 반복하지 말고 답과 단위만 짧게. 필요한 조건과 주의사항은 유지</say>
@@ -51,6 +55,7 @@ pub fn display(raw: &str) -> &str {
     body.trim_end()
 }
 pub fn cancel() {
+    READER_FAILED.store(false, Ordering::Release);
     EPOCH.fetch_add(1, Ordering::SeqCst);
     BUSY.store(0, Ordering::SeqCst);
 }
@@ -196,19 +201,29 @@ fn play(s: &str, epoch: u64, cloud: bool, reader: bool) -> Option<()> {
     if EPOCH.load(Ordering::Acquire) != epoch {
         return None;
     }
-    run(
+    let played = run(
         Command::new("paplay")
             .arg("--latency-msec=40")
             .stdin(Stdio::null())
-            .arg(if ok { balanced } else { wav }),
+            .arg(if ok { &balanced } else { &wav }),
         epoch,
-    )
-    .then_some(())
+    );
+    if reader && !played && EPOCH.load(Ordering::Acquire) == epoch {
+        return run(
+            Command::new("pw-play")
+                .arg(if ok { balanced } else { wav })
+                .stdin(Stdio::null()),
+            epoch,
+        )
+        .then_some(());
+    }
+    played.then_some(())
 }
 pub fn speak(s: String, cloud: bool) {
     queue(s, cloud, false);
 }
 pub fn read_tutor(s: String) {
+    READER_FAILED.store(!enabled(), Ordering::Release);
     queue(s, false, true);
 }
 fn queue(s: String, cloud: bool, reader: bool) {
@@ -221,7 +236,10 @@ fn queue(s: String, cloud: bool, reader: bool) {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     BUSY.store(epoch, Ordering::Release);
     thread::spawn(move || {
-        let _ = play(&s, epoch, cloud, reader);
+        let result = play(&s, epoch, cloud, reader);
+        if reader && result.is_none() && EPOCH.load(Ordering::Acquire) == epoch {
+            READER_FAILED.store(true, Ordering::Release);
+        }
         let _ = BUSY.compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Relaxed);
         super::wake();
     });
