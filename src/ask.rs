@@ -15,6 +15,7 @@ mod reading;
 mod recovery;
 pub use recovery::restore;
 mod screen;
+mod selection;
 pub(crate) mod speech;
 mod threads;
 mod weather;
@@ -54,7 +55,7 @@ pub struct Panel {
     voice: presentation::Voice,
     height: ink::Extent,
     width: ink::Extent,
-    region: Option<Bounds<Pixels>>,
+    region: Vec<Bounds<Pixels>>,
     measure: bool,
     previous: Option<reading::Previous>,
     reduced: bool,
@@ -64,6 +65,7 @@ pub struct Panel {
     focus: FocusHandle,
     phase: Phase,
     draft: String,
+    selection: selection::Selection,
     prompt: String,
     bullets: Option<bool>,
     scroll: ScrollHandle,
@@ -118,7 +120,7 @@ impl Panel {
                         voice: Default::default(),
                         height: ink::Extent::new(142.),
                         width: ink::Extent::new(ink::WIDTH),
-                        region: None,
+                        region: vec![],
                         measure: true,
                         previous: None,
                         reduced: ink::reduced(),
@@ -126,6 +128,7 @@ impl Panel {
                         composing: None,
                         changed: Instant::now(),
                         draft: String::new(),
+                        selection: Default::default(),
                         prompt: String::new(),
                         bullets: None,
                         scroll: ScrollHandle::new(),
@@ -207,6 +210,7 @@ impl Panel {
             None
         };
         self.progress = Progress::default();
+        self.selection.clear();
         self.draft.clear();
         self.prompt.clear();
         self.bullets = None;
@@ -281,6 +285,23 @@ impl Panel {
         if self.phase != Phase::Preview || self.question.trim().is_empty() {
             return;
         }
+        if self.question.contains("선택 제외") || self.question.contains("선택한 텍스트 제외")
+        {
+            self.selection.omit();
+            self.question = self
+                .question
+                .replace("선택한 텍스트 제외", "")
+                .replace("선택 제외", "")
+                .trim_matches([' ', '.', ','])
+                .to_owned();
+            if self.question.is_empty() {
+                self.apply(Update::Answer("선택 내용을 제외했습니다.".into()), cx);
+                return;
+            }
+        }
+        if self.await_input(cx) {
+            return;
+        }
         if let Some(last) = self.previous.take()
             && !HUB.with_borrow(|h| h.picker.is_some())
         {
@@ -328,7 +349,8 @@ impl Panel {
                 };
                 if !HUB.with_borrow_mut(|h| {
                     h.touch();
-                    h.current().submit_with_prior(self.question.clone(), prior)
+                    h.current()
+                        .submit_with_prior(self.selection.attach(&self.question), prior)
                 }) {
                     self.apply(Update::Failed, cx);
                     return;
@@ -549,6 +571,17 @@ impl Render for Panel {
         let busy = working || self.phase == Phase::Finishing;
         let view = win.viewport_size();
         let answer = matches!(self.phase, Phase::Answer | Phase::Failed | Phase::Approval);
+        let dock = if guide.is_none() {
+            badge::Summary::snapshot()
+        } else {
+            Default::default()
+        };
+        let count = dock.count();
+        let side = count > 0 && view.width >= px(ink::WIDTH + badge::SIDE);
+        let stacked = count > 0 && !side;
+        let reserve = if side { badge::SIDE } else { 0. };
+        let strip = if stacked { badge::STRIP } else { 0. };
+        let available = f32::from(view.width) - reserve;
         let target_width = if guide.is_some() {
             460.
         } else if !answer {
@@ -564,10 +597,10 @@ impl Render for Panel {
         };
         let width = self
             .width
-            .target(target_width.min(view.width.into()), now, self.reduced)
+            .target(target_width.min(available), now, self.reduced)
             .round()
-            .min(view.width.into());
-        let cap = (f32::from(view.height) - ink::TRAVEL).max(1.);
+            .min(available);
+        let cap = (f32::from(view.height) - ink::TRAVEL - strip).max(1.);
         let measured = reading::content_height(&self.scroll);
         let desired = if guide.is_some() {
             (measured + ink::HEADER + ink::FOOTER + 18.).clamp(150., 232.)
@@ -585,13 +618,32 @@ impl Render for Panel {
             .target(desired.min(cap), now, self.reduced)
             .round()
             .min(cap);
-        let region = Bounds::new(
-            point((view.width - px(width)) / 2., view.height - px(h + inset)),
+        let left = (view.width - px(width + reserve)) / 2.;
+        let bottom = view.height - px(inset);
+        let mut regions = vec![Bounds::new(
+            point(left, bottom - px(h + strip)),
             size(px(width), px(h)),
-        );
-        if !self.closing() && self.region != Some(region) {
-            win.set_input_region(Some(&[region]));
-            self.region = Some(region);
+        )];
+        let dock_width = if side {
+            badge::SIDE - 10.
+        } else {
+            dock.width().min(width)
+        };
+        if count > 0 {
+            let dh = if side { 11. + 43. * count as f32 } else { 42. };
+            let x = if side {
+                left + px(width + 10.)
+            } else {
+                (view.width - px(dock_width)) / 2.
+            };
+            regions.push(Bounds::new(
+                point(x, bottom - px(dh)),
+                size(px(dock_width), px(dh)),
+            ));
+        }
+        if !self.closing() && self.region != regions {
+            win.set_input_region(Some(&regions));
+            self.region = regions;
         }
         let paging =
             self.phase == Phase::Answer && measured + ink::HEADER + ink::FOOTER + 14. > cap;
@@ -649,6 +701,59 @@ impl Render for Panel {
                     .type_style(ink::LABEL)
                     .text_color(rgb(MUTED))
                     .child(self.prompt.clone()),
+            );
+        }
+        if !self.selection.text.is_empty()
+            && matches!(
+                self.phase,
+                Phase::Listening | Phase::Finishing | Phase::Preview
+            )
+        {
+            let name = if self.selection.clipboard {
+                "복사한 내용"
+            } else {
+                "선택한 텍스트"
+            };
+            let text = self
+                .selection
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
+                    .bg(rgb(ink::ACTION))
+                    .type_style(ink::LABEL)
+                    .child(div().text_color(rgb(MINT)).child(format!(
+                        "{name} · {}자",
+                        self.selection.text.chars().count()
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(text),
+                    )
+                    .child(
+                        div()
+                            .id("omit-selection")
+                            .cursor_pointer()
+                            .px_2()
+                            .child("제외 ×")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.selection.omit();
+                                cx.notify()
+                            })),
+                    ),
             );
         }
         let writing = working && !speech::display(&self.progress.preview).is_empty();
@@ -1026,57 +1131,82 @@ impl Render for Panel {
             .opacity(opacity)
             .child(
                 div()
-                    .surface()
-                    .w(px(width))
-                    .h(px(h))
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                        match e.keystroke.key.as_str() {
-                            "escape" => this.dismiss(w, cx),
-                            key @ ("pageup" | "pagedown") if this.phase == Phase::Answer => {
-                                reading::page(&this.scroll, if key == "pageup" { -1. } else { 1. });
-                                this.updated = Instant::now();
-                                cx.notify();
-                            }
-                            _ => {}
-                        }
-                    }))
+                    .flex()
+                    .gap(px(10.))
+                    .when(side, |d| d.items_end())
+                    .when(!side, |d| d.flex_col().items_center())
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .type_style(ink::TITLE)
-                            .px(px(ink::INSET))
-                            .h(px(ink::HEADER))
-                            .flex_shrink_0()
-                            .gap(px(ink::GAP))
-                            .child(icon)
-                            .text_color(rgb(MINT))
-                            .child(title)
-                            .child(div().flex_1())
-                            .when(showing_result || self.phase == Phase::Approval, |bar| {
-                                bar.child(
-                                    div()
-                                        .mr_3()
-                                        .type_style(ink::LABEL)
-                                        .text_color(rgb(MUTED))
-                                        .child(self.progress.time()),
-                                )
-                            })
+                            .surface()
+                            .w(px(width))
+                            .h(px(h))
+                            .track_focus(&self.focus)
+                            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                                match e.keystroke.key.as_str() {
+                                    "escape" => this.dismiss(w, cx),
+                                    key @ ("pageup" | "pagedown")
+                                        if this.phase == Phase::Answer =>
+                                    {
+                                        reading::page(
+                                            &this.scroll,
+                                            if key == "pageup" { -1. } else { 1. },
+                                        );
+                                        this.updated = Instant::now();
+                                        cx.notify();
+                                    }
+                                    _ => {}
+                                }
+                            }))
                             .child(
                                 div()
-                                    .id("close")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_1()
-                                    .text_color(rgb(MUTED))
-                                    .child("닫기   ×")
-                                    .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
-                            ),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .type_style(ink::TITLE)
+                                    .px(px(ink::INSET))
+                                    .h(px(ink::HEADER))
+                                    .flex_shrink_0()
+                                    .gap(px(ink::GAP))
+                                    .child(icon)
+                                    .text_color(rgb(MINT))
+                                    .child(title)
+                                    .child(div().flex_1())
+                                    .when(showing_result || self.phase == Phase::Approval, |bar| {
+                                        bar.child(
+                                            div()
+                                                .mr_3()
+                                                .type_style(ink::LABEL)
+                                                .text_color(rgb(MUTED))
+                                                .child(self.progress.time()),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("close")
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .py_1()
+                                            .text_color(rgb(MUTED))
+                                            .child("닫기   ×")
+                                            .on_click(
+                                                cx.listener(|this, _, w, cx| this.dismiss(w, cx)),
+                                            ),
+                                    ),
+                            )
+                            .child(body)
+                            .child(footer),
                     )
-                    .child(body)
-                    .child(footer),
+                    .when(count > 0, |d| {
+                        d.child(dock.dock(
+                            side,
+                            dock_width,
+                            if self.presenting() {
+                                badge::EVENTS.get()
+                            } else {
+                                None
+                            },
+                        ))
+                    }),
             )
     }
 }
@@ -1094,6 +1224,7 @@ pub fn demo() {
         c.pending.extend(["합성 작업","추가 요청","다음 요청"].map(String::from));
         c.ledger.unread.push_back((1,"예시".into(),"완료".into()));
     });
+    if std::env::var_os("NIRM_DEMO_DOCK").is_none(){
     cx.spawn(async move|cx|{
         let mut handle=None;
         let (tx,_rx)=async_channel::unbounded();
@@ -1104,14 +1235,15 @@ pub fn demo() {
         cx.update(|cx|cx.quit());
     }).detach();
     return;
+    }
  }
  let task=Panel::open(cx);
  cx.spawn(async move|cx|{
  let h=task.await.unwrap();
  for frame in 0..5 {
  h.update(cx,|v,_,cx|match frame {
- 0=>v.update_text("오늘 회의에서 정한 다음 작업을 정리해 줘.".into(),cx),
- 1=>{v.phase=Phase::Working;v.progress.begin();v.apply(Update::Progress(progress::Event::Accepted),cx);
+ 0=>{v.selection.text="We agreed to review the design and share the changes by Friday.".into();v.update_text("이거 요약해 줘.".into(),cx)},
+ 1=>{v.phase=Phase::Working;v.voice.label="바로 말씀하세요";v.progress.begin();v.apply(Update::Progress(progress::Event::Accepted),cx);
  for (id,label,detail,done) in [("1","문서 읽기","디자인 리뷰 회의록",true),("2","검색","후속 작업",false)]{
  v.apply(Update::Progress(progress::Event::Tool{id:id.into(),label,detail:detail.into(),done,failed:false}),cx);}
  },
@@ -1131,6 +1263,7 @@ pub fn demo() {
 // Coalesce worker events without increasing idle polling or touching the audio worker.
 static WAKE: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
 pub fn install_wake(tx: async_channel::Sender<crate::app::Event>) {
+    let _ = badge::EVENTS.set(tx.clone());
     let (notify, rx) = std::sync::mpsc::sync_channel(1);
     if WAKE.set(notify).is_ok() {
         std::thread::spawn(move || {

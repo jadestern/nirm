@@ -263,6 +263,9 @@ impl Voice {
                 }
             }
         }
+        if let Some(h) = self.panel {
+            let _ = h.update(cx, |p, _, cx| p.probe(false, cx));
+        }
         crate::ask::prepare_question();
         self.transcript.as_mut().unwrap().switch_to_question();
         self.menu.mode = Some(Mode::Ask);
@@ -794,6 +797,11 @@ impl Voice {
                     .is_some_and(|h| h.read_with(cx, |p, _| p.tracking()).unwrap_or(false));
                 let state = crate::ask::poll(visible, free);
                 self.menu.jobs = state.running;
+                if self.menu.entries != state.entries
+                    && let Some(panel) = self.panel
+                {
+                    let _ = panel.update(cx, |_, _, cx| cx.notify());
+                }
                 self.menu.entries = state.entries;
                 self.menu.unread = state.unread;
                 self.menu.approvals = state.approvals;

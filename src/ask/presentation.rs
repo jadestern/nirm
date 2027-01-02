@@ -138,6 +138,9 @@ impl Panel {
                     }
                     _ => {}
                 }
+                if super::badge::Summary::navigate(&cmd) {
+                    return;
+                }
                 if cmd == "대기요청이어서실행" {
                     self.resume_held(cx);
                     return;

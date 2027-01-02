@@ -98,7 +98,7 @@ impl Badge {
                 if badge.state == state {
                     return true;
                 }
-                if badge.state.actions().len() != parts {
+                if badge.state.width() != state.width() {
                     w.remove_window();
                     return false;
                 }
@@ -118,13 +118,11 @@ impl Badge {
         let tx = tx.clone();
         *handle = cx
             .update(move |cx| {
-                let width = match parts {
-                    1 if state.running.is_none() => 154.,
-                    1 => 204.,
-                    2 => 282.,
-                    _ => 352.,
-                };
-                let bounds = Bounds::centered(None, size(px(width), px(40.)), cx);
+                let width = state.width().min(
+                    cx.primary_display()
+                        .map_or(376., |d| f32::from(d.bounds().size.width) - 16.),
+                );
+                let bounds = Bounds::centered(None, size(px(width), px(42.)), cx);
                 cx.open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -151,54 +149,185 @@ impl Badge {
             .ok();
     }
 }
-impl Render for Badge {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let accent = if self.state.warning {
-            ink::WARNING
-        } else {
-            ink::MINT
+pub(super) const SIDE: f32 = 166.;
+pub(super) const STRIP: f32 = 52.;
+pub(super) static EVENTS: std::sync::OnceLock<async_channel::Sender<Event>> =
+    std::sync::OnceLock::new();
+
+fn glyph(kind: usize, tint: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, win, _| {
+            let mut path = PathBuilder::stroke(px(1.65));
+            let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
+            if kind == 2 {
+                path.move_to(at(2., 14.));
+                path.line_to(at(2., 5.));
+                path.curve_to(at(5., 2.), at(2., 2.));
+                path.line_to(at(15., 2.));
+                path.curve_to(at(18., 5.), at(18., 2.));
+                path.line_to(at(18., 12.));
+                path.curve_to(at(15., 15.), at(18., 15.));
+                path.line_to(at(9., 15.));
+                path.line_to(at(4., 18.));
+                path.line_to(at(4., 15.));
+                path.curve_to(at(2., 14.), at(2., 15.));
+                for x in [6., 10., 14.] {
+                    path.move_to(at(x - 0.9, 8.5));
+                    path.line_to(at(x + 0.9, 8.5));
+                }
+            } else {
+                for i in 0..=48 {
+                    let angle = std::f32::consts::TAU * i as f32 / 48.;
+                    let p = at(10. + 8. * angle.cos(), 10. + 8. * angle.sin());
+                    if i == 0 {
+                        path.move_to(p)
+                    } else {
+                        path.line_to(p)
+                    }
+                }
+                if kind == 1 {
+                    path.move_to(at(10., 5.));
+                    path.line_to(at(10., 10.));
+                    path.line_to(at(14., 12.));
+                } else {
+                    for (x, d) in [(6.5, 2.), (10., 4.), (13.5, 2.)] {
+                        path.move_to(at(x, 10. - d));
+                        path.line_to(at(x, 10. + d));
+                    }
+                }
+            }
+            if let Ok(p) = path.build() {
+                win.paint_path(p, rgb(tint));
+            }
+        },
+    )
+    .size(px(20.))
+    .flex_shrink_0()
+}
+impl Summary {
+    pub(super) fn navigate(cmd: &str) -> bool {
+        let s = Self::snapshot();
+        let target = match cmd {
+            "미확인열기" | "미확인답변" | "미확인답변열어줘" | "미확인답변보여줘" => {
+                s.latest
+            }
+            "진행중열기" | "진행중인작업보여줘" => s.running.map(|r| (r.0, 0)),
+            "대기열기" | "대기요청보여줘" => {
+                s.held.or_else(|| s.running.map(|r| r.0)).map(|id| (id, 0))
+            }
+            _ => return false,
         };
-        let mut pill = div()
-            .size_full()
+        if let Some((id, key)) = target
+            && let Some(tx) = EVENTS.get()
+        {
+            let _ = tx.try_send(Event::Job(id, key, false));
+        } else {
+            crate::desktop::notify("해당하는 항목이 없습니다.");
+        }
+        true
+    }
+    pub(super) fn snapshot() -> Self {
+        HUB.with_borrow(Self::collect)
+    }
+    pub(super) fn count(&self) -> usize {
+        self.actions().len()
+    }
+    pub(super) fn width(&self) -> f32 {
+        18. + if self.running.is_some() { 160. } else { 0. }
+            + if self.waiting > 0 { 92. } else { 0. }
+            + if self.latest.is_some() { 106. } else { 0. }
+    }
+    pub(super) fn dock(
+        &self,
+        side: bool,
+        width: f32,
+        tx: Option<&async_channel::Sender<Event>>,
+    ) -> Div {
+        let mut row = div()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .w(px(width))
             .border_1()
             .border_color(rgb(ink::EDGE))
             .bg(rgb(ink::PANEL))
             .type_style(ink::LABEL)
-            .child(div().size(px(7.)).rounded_full().bg(rgb(accent)));
-        for (i, (label, id, key)) in self.state.actions().into_iter().enumerate() {
-            let tx = self.tx.clone();
-            if i > 0 {
-                pill = pill.child(div().w(px(1.)).h(px(14.)).bg(rgb(ink::EDGE)))
+            .when(side, |d| d.flex_col().p(px(5.)).rounded(px(17.)))
+            .when(!side, |d| d.h(px(42.)).rounded_full());
+        let compact = !side && width < self.width() - 10.;
+        for (i, (label, id, key)) in self.actions().into_iter().enumerate() {
+            let kind = if key != 0 {
+                2
+            } else if i == 0 && self.running.is_some() {
+                0
+            } else {
+                1
+            };
+            let tint = match kind {
+                0 if self.warning => ink::WARNING,
+                0 => ink::MINT,
+                1 => 0xf1c484,
+                _ => 0xb9afff,
+            };
+            if i != 0 {
+                row = row.child(
+                    div()
+                        .bg(rgb(ink::EDGE))
+                        .when(side, |d| d.w(px(width - 36.)).h(px(1.)))
+                        .when(!side, |d| d.w(px(1.)).h(px(16.))),
+                );
             }
-            pill = pill.child(
+            let tx = tx.cloned();
+            let (title, value) = label
+                .split_once("  ")
+                .or_else(|| label.rsplit_once(' '))
+                .unwrap_or((&label, ""));
+            let title = if (compact || value.chars().count() > 5) && kind == 0 && !self.warning {
+                "진행"
+            } else {
+                title
+            };
+            let value = if compact && kind == 0 { "" } else { value };
+            row = row.child(
                 div()
                     .id(("activity", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_color(rgb(if key != 0 {
-                        ink::MINT
-                    } else if i == 0 {
-                        accent
-                    } else {
-                        ink::TEXT
-                    }))
-                    .hover(|s| s.bg(rgb(ink::EDGE)))
-                    .child(format!("{label}  ›"))
+                    .flex()
+                    .items_center()
+                    .gap(px(if compact { 4. } else { 7. }))
+                    .px(px(if compact { 5. } else { 10. }))
+                    .h(px(if side { 42. } else { 32. }))
+                    .when(side, |d| d.w_full().rounded(px(12.)))
+                    .when(!side, |d| d.rounded_full())
+                    .text_color(rgb(ink::TEXT))
+                    .when(tx.is_some(), |d| {
+                        d.cursor_pointer().hover(|s| s.bg(rgb(ink::EDGE)))
+                    })
+                    .child(glyph(kind, tint))
+                    .child(title.to_string())
+                    .when(side, |d| d.child(div().flex_1()))
+                    .child(
+                        div()
+                            .type_style(ink::TIME)
+                            .text_color(rgb(tint))
+                            .child(value.to_owned()),
+                    )
                     .on_click(move |_, _, _| {
-                        let _ = tx.try_send(Event::Job(id.clone(), key, false));
+                        if let Some(tx) = &tx {
+                            let _ = tx.try_send(Event::Job(id.clone(), key, false));
+                        }
                     }),
             );
         }
-        pill
+        row
     }
 }
-
+impl Render for Badge {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.state
+            .dock(false, w.viewport_size().width.into(), Some(&self.tx))
+    }
+}
 #[::std::prelude::v1::test]
 fn compact_surface_never_submits_or_exposes_content() {
     let mut h = Hub::default();

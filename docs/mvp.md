@@ -400,3 +400,7 @@ STT_NO_USAGE=1 환경에서 cargo test --locked --release --bin nirm 및 cargo t
 - QT_QPA_PLATFORM=offscreen python tests/test_archive.py 로 임시 DB에서 프로세스 강제 종료, 요청 순서, 중복 전달 금지, 읽음, 삭제를 검증한다.
 - STT_NO_USAGE=1 cargo test --locked --release --bin nirm 과 STT_NO_USAGE=1 cargo test --locked --release --test pcm -- --ignored --test-threads=1 로 대화 복원, 제어 명령, 합성 입력의 우선권과 세션 전환을 검증한다.
 - 격리된 가상 Wayland에서 NIRM_DEMO_ACTIVITY=1 target/debug/nirm --demo-ask 로 합성 작업과 배지를 확인한다.
+
+### 선택 입력과 패널 옆 상태 표시
+
+python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 변경, 명시적 복사 대상과 이미지 대체 경로를 확인한다. STT_NO_USAGE=1 cargo test --release --locked --bin nirm 으로 비영어 요청의 문맥 첨부와 제외를 검증한다. 선택 내용은 명령 분류 후에만 자료로 붙인다. 격리된 가상 Wayland에서 NIRM_DEMO_ACTIVITY=1 NIRM_DEMO_DOCK=1 target/debug/nirm --demo-ask 로 상태 목록, 선택 미리보기 및 입력 영역을 확인한다. 본문과 상태 목록은 별도 입력 영역을 사용한다.
