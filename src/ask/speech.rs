@@ -10,7 +10,7 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicU64 = AtomicU64::new(0);
 pub const GUIDE: &str = r#"최종 답변은 아래 순서를 지킨다. 화면 형식과 관계없이 첫 줄과 마지막 줄은 필수이며 코드 블록 밖에 쓴다.
-<say>검증된 핵심 결론 한 문장만 자연스러운 한국어 존댓말로. 가급적 40자 이내</say>
+<say>검증된 핵심 결론 한 문장만 자연스러운 한국어 존댓말로. 가급적 40자 이내. 단순 계산·시간 확인은 질문을 반복하지 말고 답과 단위만 짧게. 필요한 조건과 주의사항은 유지</say>
 화면용 본문(일반 텍스트 또는 a2ui 블록 하나)
 <nirm>{"wait":false,"handoff":"목표·결정·진행 상황·남은 일"}</nirm>
 첫 줄은 필요한 조회와 검증을 끝낸 뒤에만 쓴다. 첫 줄 즉시 낭독하므로 화면 본문과 일치하게 하고 인사, 서론, 마크다운, 코드, URL, 비밀 정보는 빼라. 숫자와 단위는 읽기 쉽게 쓴다. 도구 실행 중에는 이 형식을 쓰지 않는다. 사용자의 답이 필요한 직접 질문만 wait를 true로 한다. 권유, 승인, 인용은 false다. handoff는 500자 이내로 쓴다. 지속적으로 유용한 비민감 선호가 확인된 경우만 suggestion 키에 한 단어 제목과 내용으로 기록을 제안한다. 저장하지 말라는 요청을 따르고 저장했다고 주장하지 않는다."#;
@@ -134,19 +134,22 @@ mod stream;
 fn enabled() -> bool {
     !MUTED.load(Ordering::Acquire) && std::env::var_os("NIRM_NO_TTS").is_none()
 }
+fn local_only() -> bool {
+    std::env::var_os("NIRM_LOCAL_TTS").is_some()
+}
 fn cloud_available() -> bool {
-    std::env::var_os("NIRM_LOCAL_TTS").is_none()
+    !local_only()
         && COOLDOWN
             .lock()
             .is_ok_and(|v| v.is_none_or(|t| t.elapsed().as_secs() >= 90))
 }
 pub fn prepare() {
-    if enabled() && cloud_available() {
+    if enabled() && (local_only() || cloud_available()) {
         thread::spawn(stream::warm);
     }
 }
 fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
-    if cloud && cloud_available() && stream::play(s, epoch) {
+    if (local_only() || (cloud && cloud_available())) && stream::play(s, epoch) {
         return Some(());
     }
     if EPOCH.load(Ordering::Acquire) != epoch {
@@ -181,6 +184,7 @@ fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
     }
     run(
         Command::new("paplay")
+            .arg("--latency-msec=40")
             .stdin(Stdio::null())
             .arg(if ok { balanced } else { wav }),
         epoch,

@@ -50,7 +50,7 @@ impl Service {
     }
 }
 pub(super) fn warm() {
-    if !std::path::Path::new("config/vertex-tts.local.json").is_file() {
+    if !super::local_only() && !std::path::Path::new("config/vertex-tts.local.json").is_file() {
         return;
     }
     if let Ok(mut slot) = SERVICE.try_lock()
@@ -87,7 +87,11 @@ impl Player {
                     "--format=s16le",
                     "--rate=24000",
                     "--channels=1",
-                    "--latency-msec=80",
+                    if super::local_only() {
+                        "--latency-msec=40"
+                    } else {
+                        "--latency-msec=80"
+                    },
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -181,7 +185,7 @@ fn receive(
 
 // Local fallback is safe only before the first packet has reached the player.
 pub(super) fn play(text: &str, epoch: u64) -> bool {
-    if !std::path::Path::new("config/vertex-tts.local.json").is_file() {
+    if !super::local_only() && !std::path::Path::new("config/vertex-tts.local.json").is_file() {
         return false;
     }
     let mut player = Player::default();

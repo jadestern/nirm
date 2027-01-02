@@ -182,7 +182,25 @@ def render(job):
 
 def synthesize(job):
     item = json.loads(job.read_text())["items"][0]
-    dest = Path(item["wav"])
+    validate_voice(item)
+    try:
+        Path(item["wav"]).write_bytes(phonon(item))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        http.client.HTTPException,
+        wave.Error,
+        EOFError,
+    ):
+        plugin = Path("../paper-read/plugins/tts/phonon")
+        os.environ["LOCAL_TTS_PHONON_THREADS"] = "2"
+        os.execv(plugin, [str(plugin), "reading", str(job)])
+
+
+def validate_voice(item):
     if item["voice"] not in {
         "Yerin",
         "Jinwoo",
@@ -193,6 +211,9 @@ def synthesize(job):
         "default",
     }:
         raise ValueError("unsupported Phonon voice")
+
+
+def phonon(item):
     conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=3)
     try:
         body = {"voice": "phonon:" + item["voice"], "texts": [item["text"]]}
@@ -215,22 +236,32 @@ def synthesize(job):
                 2,
             ) or wav.getnframes() == 0:
                 raise ValueError("bad PCM")
-        dest.write_bytes(data)
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        IndexError,
-        TypeError,
-        http.client.HTTPException,
-        wave.Error,
-        EOFError,
-    ):
-        plugin = Path("../paper-read/plugins/tts/phonon")
-        os.environ["LOCAL_TTS_PHONON_THREADS"] = "2"
-        os.execv(plugin, [str(plugin), "reading", str(job)])
+        return data
     finally:
         conn.close()
+
+
+def serve_local():
+    # Never initialize a cloud session in local-only mode.
+    for line in sys.stdin:
+        if line.strip() == "warm":
+            continue
+        try:
+            item = {"voice": os.getenv("NIRM_VOICE", "Yerin"), "text": json.loads(line)}
+            validate_voice(item)
+            data = phonon(item)
+            with wave.open(io.BytesIO(data), "rb") as wav:
+                pcm = wav.readframes(wav.getnframes())
+                if len(pcm) != 2 * wav.getnframes():
+                    raise ValueError("short audio")
+        except (OSError, ValueError, KeyError, IndexError, TypeError,
+                http.client.HTTPException, wave.Error, EOFError):
+            print("failed", flush=True)
+            continue
+        for start in range(0, len(pcm), 9600):
+            block = pcm[start:start + 9600]
+            print("pcm " + base64.b64encode(block).decode("ascii"), flush=True)
+        print("done", flush=True)
 
 
 class VertexSession:
@@ -317,6 +348,9 @@ def serve():
 
 if __name__ == "__main__":
     if sys.argv[1] == "--serve":
-        serve()
+        if "NIRM_LOCAL_TTS" in os.environ:
+            serve_local()
+        else:
+            serve()
     else:
         render(Path(sys.argv[1]))

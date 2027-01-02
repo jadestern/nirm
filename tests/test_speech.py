@@ -190,6 +190,31 @@ class Speech(unittest.TestCase):
             v.assert_not_called()
             local.assert_called_once()
 
+    def test_local_helper_reuses_process_and_rejects_incomplete_wav(self):
+        import io
+
+        audio = io.BytesIO()
+        with speech.wave.open(audio, "wb") as wav:
+            wav.setparams((1, 2, 24000, 0, "NONE", ""))
+            wav.writeframes(bytes(12000))
+        data = audio.getvalue()
+        output = io.StringIO()
+        with (
+            patch.object(speech.sys, "stdin", io.StringIO('warm\n"첫째"\n"둘째"\n')),
+            patch.object(speech.sys, "stdout", output),
+            patch.object(speech, "phonon", side_effect=[data[:-2], data]) as local,
+            patch.object(speech, "VertexSession") as cloud,
+        ):
+            speech.serve_local()
+        cloud.assert_not_called()
+        self.assertEqual(local.call_count, 2)
+        failure, first, second, done = output.getvalue().splitlines()
+        self.assertEqual((failure, done), ("failed", "done"))
+        self.assertEqual(
+            b"".join(speech.base64.b64decode(x[4:]) for x in (first, second)),
+            bytes(12000),
+        )
+
     def test_truncated_or_non_audio_response(self):
         def event(result):
             return b"data: " + json.dumps({"candidates": [result]}).encode()
