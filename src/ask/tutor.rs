@@ -517,6 +517,10 @@ impl Reader {
             let mut sentence = row().items_start().gap_2().py_2();
             for (i, token) in list(m, "tokens").iter().enumerate() {
                 let short = string(&m["words"][i], "short");
+                let caption = match m["words"][i]["number"].as_u64() {
+                    Some(n) if !short.is_empty() => format!("{n}  {short}"),
+                    _ => short,
+                };
                 sentence = sentence.child(
                     div()
                         .id(("vocab", i))
@@ -536,12 +540,12 @@ impl Reader {
                                 .type_style(ink::QUESTION)
                                 .child(token.as_str().unwrap_or_default().to_owned()),
                         )
-                        .when(!short.is_empty(), |d| {
+                        .when(!caption.is_empty(), |d| {
                             d.child(
                                 div()
                                     .type_style(ink::LABEL)
                                     .text_color(rgb(MINT))
-                                    .child(short),
+                                    .child(caption),
                             )
                         })
                         .on_click(cx.listener(move |p, _, _, cx| {
@@ -644,7 +648,7 @@ impl Reader {
             } else if !string(m, "status").is_empty() {
                 string(m, "status")
             } else if selected.is_none() {
-                "단어를 누르면 발음과 뜻이 나와요.  ·  “세 번째 단어 알아요”".to_owned()
+                "“1번” 발음과 뜻  ·  “1번 알아요” 뜻 숨기기".to_owned()
             } else {
                 String::new()
             };
@@ -1479,6 +1483,8 @@ fn reader_link_navigation() {
         "12번",
         "2번 들어가",
         "해석",
+        "2번 알아요.",
+        "이 번 다시 표시",
         "이 뜻 알아요.",
         "세 번째 단어 알아요",
         "damaged 알아요",

@@ -440,3 +440,5 @@ python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 �
 영어 독해 첫 화면은 영어 튜터의 test_sentence_first와 test_cancel_words_and_bad_count로 확인한다. 격리된 가상 Wayland와 임시 XDG_RUNTIME_DIR에서 합성 문장을 보내는 nirm-reader-v1.sock을 먼저 열고 NIRM_NO_TTS=1 NIRM_DEMO_SENTENCE=1 target/debug/nirm --demo-ask 를 사용한다. S 요청에 tokens, reading=true, words(각 단어의 short와 meaning), selected(선택한 단어의 0 기반 위치), index, count를 포함한 응답을 보낸다. 단어별 뜻 정렬, 선택 강조, 하단 문맥 뜻, 듣기·분석·다음 문장 버튼을 확인한다. 실제 독해 소켓에 데모를 연결하지 않는다.
 
 reader_link_navigation에서 독해 중 음성 어휘 명령과 일반 발화를 구분한다. 영어 튜터 test_spoken_feedback, test_feedback_persists_by_sense, test_short_phrase로 중복 단어, 저장 및 취소, 짧은 구의 즉시 해석을 확인한다.
+
+reader_triggers_are_explicit와 reader_link_navigation으로 “해석” 호출과 “2번 알아요”, “이 번 다시 표시” 명령을 확인한다. test_hint_numbers에서 관사 제외, 번호 유지와 같은 번호 복구, 문장 보기 및 구문 분석에서 “해석”의 동작을 구분한다.
