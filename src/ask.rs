@@ -1224,6 +1224,14 @@ impl Render for Panel {
                             .track_focus(&self.focus)
                             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                                 match e.keystroke.key.as_str() {
+                                    "tab" if this.reader.is_some() => {
+                                        if e.keystroke.modifiers.shift {
+                                            w.focus_prev(cx)
+                                        } else {
+                                            w.focus_next(cx)
+                                        }
+                                        cx.stop_propagation();
+                                    }
                                     "escape" => this.dismiss(w, cx),
                                     key @ ("pageup" | "pagedown")
                                         if this.phase == Phase::Answer =>
@@ -1380,7 +1388,14 @@ fn wake() {
 }
 
 pub(crate) fn reader_control(raw: &str) -> bool {
-    reading::direction(raw).is_some()
+    static CONNECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:연결(?:보기|설명|보여줘|해제|알려줘|취소|읽어줘|[0-9일이삼사오육칠팔구십]+번?)?|(?:다음|이전|[a-zA-Z’'-]+|[0-9일이삼사오육칠팔구십한두세네첫]+(?:번|번째)?(?:단어)?)연결(?:보여줘|알려줘|보기)?)$").unwrap()
+    });
+    CONNECTION.is_match(
+        &raw.trim()
+            .trim_end_matches(['.', '!', '?', '。'])
+            .replace(' ', ""),
+    ) || reading::direction(raw).is_some()
         || matches!(
             raw.trim()
                 .trim_end_matches(['.', '!', '?', '。'])

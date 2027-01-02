@@ -17,6 +17,8 @@ pub(super) struct Reader {
     command: String,
     pending_voice: String,
     direction: f32,
+    hover: Option<(usize, usize)>,
+    core_changed: Option<Instant>,
 }
 impl Drop for Reader {
     fn drop(&mut self) {
@@ -84,6 +86,8 @@ impl Panel {
             command: "원문 확인".into(),
             pending_voice: String::new(),
             direction: 0.,
+            hover: None,
+            core_changed: None,
         });
         let (tx, rx) = async_channel::bounded(4);
         let conn = socket.clone();
@@ -146,8 +150,19 @@ impl Panel {
         }
         if moved || data["step"] != reader.model["step"] || reader.model["busy"] == true {
             self.glide = None;
+            if data["step"] == 3 && data["ref"].is_null() {
+                self.scroll.scroll_to_bottom();
+            } else {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            }
+        } else if data["ref"] != reader.model["ref"] && !data["ref"].is_null() {
+            self.glide = None;
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
+        if data["core"] != reader.model["core"] {
+            reader.core_changed = Some(now);
+        }
+        reader.hover = None;
         reader.changed = now;
         reader.pending_voice = string(&data, "voice");
         reader.model = data;
@@ -261,6 +276,8 @@ fn button(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(|s| s.border_1().border_color(rgb(MINT)))
         .cursor_pointer()
         .px_2()
         .py_1()
@@ -269,11 +286,114 @@ fn button(
         .bg(rgb(if selected { MINT } else { ink::ACTION }))
         .text_color(rgb(if selected { ink::PANEL } else { ink::TEXT }))
         .hover(move |s| s.bg(rgb(if selected { 0xa1efdb } else { ink::EDGE })))
-        .on_click(cx.listener(move |p, _, _, cx| p.reader_command(&cmd, cx)))
+        .on_click(cx.listener(move |p, _, _, cx| {
+            cx.stop_propagation();
+            p.reader_command(&cmd, cx)
+        }))
         .child(label)
 }
 fn row() -> Div {
     div().flex().flex_wrap().items_center().gap_1()
+}
+
+fn next_link(ids: &[usize], locked: Option<usize>) -> Option<usize> {
+    match ids.iter().position(|id| Some(*id) == locked) {
+        Some(i) => ids.get(i + 1).copied(),
+        None => ids.first().copied(),
+    }
+}
+fn link_color(id: usize) -> u32 {
+    [0x9dcaff, 0xe2baff, 0xffce87, 0x95e3bd][id % 4]
+}
+struct Links<'a> {
+    model: &'a Value,
+    by_word: Vec<Vec<usize>>,
+    active: Option<usize>,
+    locked: Option<usize>,
+}
+impl<'a> Links<'a> {
+    fn new(m: &'a Value, hover: Option<(usize, usize)>) -> Self {
+        let mut by_word = vec![vec![]; list(m, "tokens").len()];
+        for (id, r) in list(m, "refs").iter().enumerate() {
+            for pos in list(r, "positions") {
+                if let Some(ids) = pos.as_u64().and_then(|n| by_word.get_mut(n as usize)) {
+                    ids.push(id);
+                }
+            }
+        }
+        let locked = m["ref"].as_u64().map(|x| x as usize);
+        Self {
+            model: m,
+            by_word,
+            locked,
+            active: locked.or_else(|| hover.map(|x| x.1)),
+        }
+    }
+    fn line(&self, c: &Value, cx: &Context<Panel>) -> Div {
+        let mut line = row();
+        let positions = list(c, "positions");
+        if positions.is_empty() {
+            return div().child(string(c, "text"));
+        }
+        for pos in positions {
+            let i = pos.as_u64().unwrap_or_default() as usize;
+            let word = self.model["tokens"][i]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let Some(ids) = self.by_word.get(i).filter(|ids| !ids.is_empty()) else {
+                line = line.child(word);
+                continue;
+            };
+            let primary = ids[0];
+            let next = next_link(ids, self.locked)
+                .or(self.locked)
+                .unwrap_or(primary);
+            let selected = self.active.filter(|x| ids.contains(x));
+            let preview = self.model["step"] != 0 && self.locked.is_none();
+            let key = if c["pos"].is_null() {
+                "chunk-word"
+            } else {
+                "inner-word"
+            };
+            line = line.child(
+                div()
+                    .id((key, i))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .rounded(px(3.))
+                    .underline()
+                    .text_decoration_color(rgb(link_color(selected.unwrap_or(primary))))
+                    .when_some(selected, |d, id| {
+                        d.bg(rgb(link_color(id)))
+                            .text_color(rgb(ink::PANEL))
+                            .text_decoration_color(rgb(ink::PANEL))
+                    })
+                    .focus_visible(|s| s.bg(rgb(ink::EDGE)).text_color(rgb(MINT)))
+                    .when(preview, |d| {
+                        d.on_hover(cx.listener(move |p, over: &bool, _, cx| {
+                            if let Some(r) = p.reader.as_mut() {
+                                let old = r.hover;
+                                if *over {
+                                    r.hover = Some((i, primary));
+                                } else if old == Some((i, primary)) {
+                                    r.hover = None;
+                                }
+                                if r.hover != old {
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                    })
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        cx.stop_propagation();
+                        p.reader_command(&format!("연결 {}", next + 1), cx)
+                    }))
+                    .child(word),
+            );
+        }
+        line
+    }
 }
 impl Reader {
     pub(super) fn view(&mut self, reduced: bool, win: &mut Window, cx: &mut Context<Panel>) -> Div {
@@ -283,6 +403,14 @@ impl Reader {
             1.
         } else {
             ink::sample(READER_SHIFT, age)
+        };
+        let core_t = self.core_changed.filter(|_| !reduced).map_or(1., |since| {
+            ink::sample(READER_SHIFT, since.elapsed().as_secs_f32())
+        });
+        let emphasis = if m["core"] == true {
+            core_t
+        } else {
+            1. - core_t
         };
         let busy = m["busy"] == true;
         if !reduced && (age < 0.32 || busy) {
@@ -305,7 +433,14 @@ impl Reader {
         let index = m["index"].as_u64().unwrap_or(0) + 1;
         let count = m["count"].as_u64().unwrap_or(0);
         let step = m["step"].as_u64().unwrap_or(0);
-        let mut page = div().flex().flex_col().flex_shrink_0().gap_2().pt_1();
+        let links = Links::new(m, self.hover);
+        let mut page = div()
+            .tab_group()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_2()
+            .pt_1();
         let mut nav = row();
         if count > 0 {
             nav = nav.child(
@@ -391,7 +526,10 @@ impl Reader {
             .left(px(self.direction * 14. * (1. - t)))
             .opacity(0.75 + 0.25 * t);
         for (i, w) in list(m, "tokens").iter().enumerate() {
-            let active = list(m, "focus").iter().any(|v| *v == i);
+            let active = links.active.map_or_else(
+                || list(m, "focus").iter().any(|v| *v == i),
+                |id| links.by_word[i].contains(&id),
+            );
             let label = w.as_str().unwrap_or_default();
             words = words.child(
                 div()
@@ -399,7 +537,11 @@ impl Reader {
                     .cursor_pointer()
                     .rounded(px(4.))
                     .type_style(ink::QUESTION)
-                    .when(active, |d| d.bg(rgb(0x24463c)).text_color(rgb(MINT)))
+                    .when(active, |d| {
+                        d.bg(rgb(0x24463c))
+                            .text_color(rgb(links.active.map(link_color).unwrap_or(MINT)))
+                            .underline()
+                    })
                     .hover(|s| s.bg(rgb(ink::EDGE)))
                     .child(if m["numbers"] == true {
                         format!("{} {label}", i + 1)
@@ -503,13 +645,13 @@ impl Reader {
         {
             tabs = tabs.child(button(
                 ("step", i),
-                title.to_string(),
+                format!("{}. {title}", i + 1),
                 title.to_string(),
                 step == i as u64,
                 cx,
             ));
         }
-        if step != 3 {
+        {
             let core = m["core"] == true;
             tabs = tabs.child(button(
                 "core",
@@ -524,6 +666,24 @@ impl Reader {
                 cx,
             ));
         }
+        if !list(m, "refs").is_empty() {
+            let numbers = m["numbers"] == true;
+            let label = if numbers {
+                "번호 숨기기"
+            } else {
+                "번호 보기"
+            };
+            tabs = tabs.child(button("numbers", label.into(), label.into(), numbers, cx));
+        }
+        if step == 0 && !list(m, "refs").is_empty() {
+            tabs = tabs.child(button(
+                "preview-links",
+                "연결 보기".into(),
+                "연결 보여 줘".into(),
+                false,
+                cx,
+            ));
+        }
         page = page.child(tabs);
         let mut content = div()
             .flex()
@@ -532,89 +692,126 @@ impl Reader {
             .relative()
             .top(px(6. * (1. - t)))
             .opacity(0.65 + 0.35 * t);
-        if step == 3 {
-            return page.child(
-                content
-                    .child(div().type_style(ink::QUESTION).child(string(m, "natural")))
-                    .child(string(m, "key")),
-            );
-        }
         if step == 1 {
             content = content.child(
                 div()
                     .type_style(ink::LABEL)
                     .text_color(rgb(MINT))
-                    .child(string(m, "key")),
+                    .child(string(m, "guide")),
             );
-            let mut links = row();
-            for (i, _) in list(m, "links").iter().enumerate() {
-                let label = format!("연결 {}", i + 1);
-                links = links.child(button(("link", i), label.clone(), label, m["ref"] == i, cx));
-            }
-            if !list(m, "links").is_empty() {
-                content = content.child(links).child(string(m, "note"));
-            }
         }
+        if step > 0 && !list(m, "refs").is_empty() {
+            let mut controls = row();
+            for (id, _) in list(m, "refs").iter().enumerate() {
+                let label = format!("연결 {}", id + 1);
+                controls = controls.child(button(
+                    ("link", id),
+                    label.clone(),
+                    label,
+                    links.active == Some(id),
+                    cx,
+                ));
+            }
+            if links.locked.is_some() {
+                controls = controls.child(button(
+                    "clear-link",
+                    "연결 해제".into(),
+                    "연결 해제".into(),
+                    false,
+                    cx,
+                ));
+            }
+            content = content.child(controls);
+        }
+        if step > 0 && !list(m, "refs").is_empty() {
+            let note = links
+                .active
+                .map(|id| string(&m["refs"][id], "note"))
+                .unwrap_or_else(|| {
+                    "밑줄에 마우스를 올리거나 “연결 보여 줘”, “다음 연결”이라고 말하세요.".into()
+                });
+            content = content.child(
+                div()
+                    .type_style(ink::LABEL)
+                    .text_color(rgb(links.active.map(link_color).unwrap_or(MUTED)))
+                    .child(note),
+            );
+        }
+        let mut flow = div()
+            .flex()
+            .gap_1()
+            .when(step == 0, |d| d.flex_wrap())
+            .when(step > 0, |d| d.flex_col());
         for c in list(m, "rows") {
             let i = c["index"].as_u64().unwrap_or_default() as usize;
             let label = string(c, "role");
             let role = Role::parse(&label);
             let (tint, accent) = role.colors();
-            let active = c["active"] == true;
+            let selected = links.active.is_some_and(|id| {
+                list(c, "positions")
+                    .iter()
+                    .any(|pos| list(&m["refs"][id], "positions").contains(pos))
+            });
+            let active = selected || (links.active.is_none() && c["active"] == true);
+            let dim = c["optional"] == true && !active;
+            let expandable = step > 0 && c["expandable"] == true;
+            let expanded = !list(c, "detail").is_empty();
             let mut part = div()
                 .id(("part", i))
+                .max_w_full()
                 .rounded(px(7.))
                 .py_1()
                 .px_2()
+                .opacity(if dim { 1. - 0.76 * emphasis } else { 1. })
                 .border_1()
                 .border_color(rgb(if active {
-                    MINT
+                    links.active.map(link_color).unwrap_or(MINT)
                 } else if role == Role::Verb {
                     0x824950
                 } else {
                     tint
                 }))
-                .bg(rgb(if active {
-                    0x24463c
-                } else if role == Role::Verb {
+                .bg(rgb(if role == Role::Verb {
                     0x2a1f23
                 } else {
                     ink::ACTION
                 }))
                 .child(
-                    div()
+                    links
+                        .line(c, cx)
                         .text_color(rgb(accent))
                         .when(role == Role::Verb, |d| {
                             d.font_weight(FontWeight::EXTRA_BOLD)
-                        })
-                        .child(string(c, "text")),
+                        }),
                 );
-            if step == 1 {
-                part = part
-                    .cursor_pointer()
-                    .hover(move |s| s.border_color(rgb(if active { MINT } else { accent })))
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        p.reader_command(&format!("내부 구조 {}", i + 1), cx)
-                    }))
-                    .child(
-                        row()
-                            .mt_1()
-                            .child(role.badge(label))
-                            .child(
-                                div()
-                                    .type_style(ink::LABEL)
-                                    .text_color(rgb(ink::TEXT))
-                                    .child(string(c, "link")),
-                            )
-                            .child(div().text_color(rgb(accent)).child(
-                                if list(c, "detail").is_empty() {
-                                    "＋"
-                                } else {
-                                    "−"
-                                },
-                            )),
-                    );
-                for v in list(c, "detail") {
+            if step > 0 {
+                let mut labels = row().mt_1().child(role.badge(label)).child(
+                    div()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(ink::TEXT))
+                        .child(string(c, "link")),
+                );
+                if expandable {
+                    let cmd = format!("내부 구조 {}", i + 1);
+                    labels = labels.child(button(
+                        ("expand", i),
+                        if expanded {
+                            "안쪽 절 접기 ▲"
+                        } else {
+                            "안쪽 절 펼치기 ▼"
+                        }
+                        .into(),
+                        cmd.clone(),
+                        expanded,
+                        cx,
+                    ));
+                    part = part
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(rgb(accent)))
+                        .on_click(cx.listener(move |p, _, _, cx| p.reader_command(&cmd, cx)));
+                }
+                part = part.child(labels);
+                for (j, v) in list(c, "detail").iter().enumerate() {
                     if let Some(note) = v.as_str() {
                         if !note.is_empty() {
                             part = part.child(
@@ -628,26 +825,104 @@ impl Reader {
                     }
                     let tag = string(v, "role");
                     let inner = Role::parse(&tag);
-                    part = part.child(
-                        row()
-                            .mt_1()
-                            .type_style(ink::LABEL)
-                            .child(inner.badge(tag))
-                            .child(
-                                div()
-                                    .text_color(rgb(inner.colors().1))
-                                    .child(string(v, "text")),
-                            )
-                            .child(string(v, "gloss"))
-                            .child(div().text_color(rgb(0xffd78e)).child(string(v, "omitted")))
-                            .child(div().text_color(rgb(MUTED)).child(string(v, "note"))),
-                    );
+                    let mut detail = row()
+                        .mt_1()
+                        .type_style(ink::LABEL)
+                        .child(inner.badge(tag))
+                        .child(links.line(v, cx).text_color(rgb(inner.colors().1)))
+                        .child(string(v, "gloss"));
+                    let omitted = string(v, "omitted");
+                    let showing = v["showing"] == true;
+                    if !string(v, "note").is_empty() {
+                        let pos = v["pos"].as_u64().unwrap_or_default() + 1;
+                        let name = if omitted.is_empty() {
+                            "생략"
+                        } else {
+                            &omitted
+                        };
+                        detail = detail.child(button(
+                            ("omit", j),
+                            format!("{name} {}", if showing { "▲" } else { "▼" }),
+                            format!("생략 {pos}"),
+                            showing,
+                            cx,
+                        ));
+                    } else if !omitted.is_empty() {
+                        detail = detail.child(div().text_color(rgb(0xffd78e)).child(omitted));
+                    }
+                    part = part.child(detail);
+                    if showing {
+                        part = part.child(
+                            div()
+                                .type_style(ink::LABEL)
+                                .text_color(rgb(0xffd78e))
+                                .child(string(v, "note")),
+                        );
+                    }
                 }
-            } else if step == 2 {
-                part = part.child(div().text_color(rgb(ink::TEXT)).child(string(c, "gloss")));
             }
-            content = content.child(part);
+            if step >= 2 {
+                part = part.child(
+                    div()
+                        .mt_1()
+                        .border_t_1()
+                        .border_color(rgb(ink::EDGE))
+                        .text_color(rgb(ink::TEXT))
+                        .child(string(c, "gloss")),
+                );
+            }
+            flow = flow.child(part);
         }
+        content = content.child(flow);
+        if step == 3 {
+            content = content
+                .child(
+                    div()
+                        .mt_1()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(MINT))
+                        .child("4단계 · 자연스러운 뜻"),
+                )
+                .child(div().type_style(ink::QUESTION).child(string(m, "natural")))
+                .child(format!(
+                    "다음에도 쓸 기준  ·  {}",
+                    string(m, "criterion")
+                        .trim_start_matches("다음에도 쓸 기준")
+                        .trim_start_matches([' ', ':', '·'])
+                ));
+        }
+        let mut nav = row().justify_between();
+        for (id, label, cmd, disabled) in [
+            ("back-step", "← 이전 단계", "이전 단계", step == 0),
+            (
+                "forward-step",
+                if step == 3 {
+                    "학습 완료"
+                } else {
+                    "다음 단계 →"
+                },
+                "다음 단계",
+                step == 3,
+            ),
+        ] {
+            nav = if disabled {
+                nav.child(
+                    div()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(MUTED))
+                        .child(label),
+                )
+            } else {
+                nav.child(button(
+                    id,
+                    label.into(),
+                    cmd.into(),
+                    id == "forward-step",
+                    cx,
+                ))
+            };
+        }
+        content = content.child(nav);
         page.child(content)
     }
 }
@@ -681,5 +956,26 @@ fn template_colors() {
         ("중심 명사", Role::Head),
     ] {
         assert_eq!(Role::parse(label), role);
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn reader_link_navigation() {
+    assert_eq!(next_link(&[0, 2], None), Some(0));
+    assert_eq!(next_link(&[0, 2], Some(0)), Some(2));
+    assert_eq!(next_link(&[0, 2], Some(2)), None);
+    for command in [
+        "helped 연결",
+        "이전 연결",
+        "다음 연결.",
+        "연결 보여 줘",
+        "이 번 연결",
+        "6번 단어 연결",
+    ] {
+        assert!(super::reader_control(command));
+    }
+    for s in ["이거 연결하지 마", "연결을 설명하는 문장", "내일 연결할까"] {
+        assert!(!super::reader_control(s));
     }
 }
