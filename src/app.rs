@@ -108,8 +108,8 @@ struct Voice {
     began: Option<Instant>,
     fade: Option<Instant>,
     warned: bool,
-    automatic: Option<Instant>,
-    auto_final: Option<Instant>,
+    presenting: bool,
+    retry: Instant,
     released: Option<Instant>,
 }
 impl Voice {
@@ -127,6 +127,7 @@ impl Voice {
             "마지막 문장 확인 중"
         } else {
             match self.menu.mode {
+                None if self.presenting => "AI 음성 명령 대기",
                 None => "마이크 꺼짐 · 클릭해서 받아쓰기 시작",
                 Some(_) if self.began.is_none() => "연결 중",
                 Some(Mode::Ask) => "니름 질문 듣는 중",
@@ -144,7 +145,38 @@ impl Voice {
         writeln!(self.stdin, "{}", json!({"epoch":self.serial,"op":op}))?;
         Ok(())
     }
+    fn release_panel(&mut self) -> Result<()> {
+        if self.presenting {
+            self.presenting = false;
+            self.command("stop")?;
+            self.sync();
+        }
+        Ok(())
+    }
+    fn presentation(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        let active = self.menu.ready
+            && self.transcript.is_none()
+            && self.sheet.is_none()
+            && self
+                .panel
+                .is_some_and(|h| h.read_with(cx, |p, _| p.hands_free()).unwrap_or(false));
+        if !active {
+            return self.release_panel();
+        }
+        if !self.presenting && Instant::now() >= self.retry {
+            self.serial += 1;
+            writeln!(
+                self.stdin,
+                "{}",
+                json!({"op":"present","epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지"]})
+            )?;
+            self.presenting = true;
+            self.sync();
+        }
+        Ok(())
+    }
     fn start(&mut self, mode: Mode) -> Result<()> {
+        self.release_panel()?;
         crate::ask::speech::cancel();
         let rules = text::read(text::SPELL)
             .and_then(|s| text::rules(&s))
@@ -190,6 +222,7 @@ impl Voice {
         Ok(())
     }
     fn close_panel(&mut self, cx: &mut AsyncApp) {
+        let _ = self.release_panel();
         if let Some(h) = self.panel.take() {
             let _ = h.update(cx, |v, w, cx| v.dismiss(w, cx));
         }
@@ -261,8 +294,6 @@ impl Voice {
         self.idle(cx);
     }
     fn idle(&mut self, cx: &mut AsyncApp) {
-        self.automatic = None;
-        self.auto_final = None;
         if let Some(h) = self.caption.take() {
             let _ = h.update(cx, |v, w, cx| v.dismiss(w, cx));
         }
@@ -293,9 +324,6 @@ impl Voice {
             && let (Some(raw), Some(result)) = (t.lines.last(), sent.as_ref())
         {
             crate::archive::record("stt", "", raw, result);
-        }
-        if t.mode == Mode::Ask && self.automatic.is_some() && t.order.complete() && !t.blocked {
-            self.auto_final = Some(Instant::now());
         }
         if matches!(t.mode, Mode::Push | Mode::Ask) && !self.menu.finishing && t.order.complete() {
             let preview = t.preview_text("");
@@ -462,6 +490,22 @@ impl Voice {
             }
             return Ok(());
         }
+        if v["epoch"] == self.serial && self.presenting {
+            if let Some(h) = self.panel {
+                let _ = h.update(cx, |p, w, c| p.present(&v, w, c));
+            }
+            if kind == "stopped" || kind == "error" {
+                self.presenting = false;
+                self.retry = Instant::now() + Duration::from_millis(400);
+                self.sync();
+            } else if !self
+                .panel
+                .is_some_and(|h| h.read_with(cx, |p, _| p.hands_free()).unwrap_or(false))
+            {
+                self.release_panel()?;
+            }
+            return Ok(());
+        }
         if v["epoch"] != self.serial || self.transcript.is_none() {
             return Ok(());
         }
@@ -522,7 +566,6 @@ impl Voice {
                 t.order.accept(&v)?;
                 match kind {
                     "speech" if !self.menu.finishing => {
-                        self.auto_final = None;
                         let text = t.held.as_ref().map(|h| h.1.clone()).unwrap_or_default();
                         let stage = if t.blocked {
                             Stage::Blocked
@@ -580,6 +623,15 @@ impl Voice {
         {
             self.dismiss_confirmation(cx);
         }
+        if self.presenting
+            && matches!(
+                event,
+                Event::Press | Event::Draft | Event::Quick | Event::Toggle
+            )
+            && let Some(h) = self.panel
+        {
+            let _ = h.update(cx, |p, _, c| p.mic_state("마이크 양보 중", c));
+        }
         match event {
             Event::Lost => {
                 self.end(cx, true).await;
@@ -587,6 +639,7 @@ impl Voice {
                 return Ok(false);
             }
             Event::Exit | Event::Stop => {
+                self.release_panel()?;
                 self.listen = false;
                 if let Some(mut child) = self.archive.take() {
                     let _ = child.kill();
@@ -733,42 +786,7 @@ impl Voice {
                         self.cancel(cx);
                     }
                 }
-                if free
-                    && self.menu.ready
-                    && let Some(h) = self.panel
-                    && h.read_with(cx, |p, _| p.automatic()).unwrap_or(false)
-                {
-                    self.start(Mode::Push)?;
-                    if h.update(cx, |p, _, cx| p.follow(cx)).is_ok() {
-                        crate::ask::prepare_question();
-                        self.transcript.as_mut().unwrap().switch_to_question();
-                        self.menu.mode = Some(Mode::Ask);
-                        self.automatic = Some(Instant::now());
-                    } else {
-                        self.cancel(cx);
-                    }
-                }
-                if let Some(start) = self.automatic
-                    && !self.menu.finishing
-                {
-                    if self
-                        .auto_final
-                        .is_some_and(|at| at.elapsed() >= Duration::from_millis(850))
-                        && self.transcript.as_ref().is_some_and(|t| {
-                            t.order.complete() && !t.blocked && !t.lines.is_empty()
-                        })
-                    {
-                        if let Some(h) = self.panel {
-                            let _ = h.update(cx, |p, _, cx| p.confirm(cx));
-                        }
-                    } else if start.elapsed() >= Duration::from_secs(15) {
-                        if let Some(h) = self.panel {
-                            let _ = h.update(cx, |p, _, cx| p.restore(cx));
-                        }
-                        let _ = self.command("stop");
-                        self.idle(cx);
-                    }
-                }
+                self.presentation(cx)?;
                 if self.menu.mode == Some(Mode::Ask)
                     && !self.menu.finishing
                     && self
@@ -898,8 +916,8 @@ pub fn run(listen: bool) -> Result<()> {
         began: None,
         fade: None,
         warned: false,
-        automatic: None,
-        auto_final: None,
+        presenting: false,
+        retry: Instant::now(),
         released: None,
     };
     voice.sync();

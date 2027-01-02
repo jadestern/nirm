@@ -311,7 +311,7 @@ Codex가 매 턴 의미와 맥락에 맞춰 표현을 정한다. 별도 분류 �
 - `cargo test --locked --release ask::threads`로 현재 대화 선택, 번호 고정, 승인 만료와 재사용 방지, 순차·병렬 작업과 컨텍스트 경계를 확인한다.
 - `QT_QPA_PLATFORM=offscreen /usr/bin/python tests/test_archive.py`로 임시 디렉터리의 보관 기간, 접근 모드, 수정과 등록 기준, 탭을 확인한다.
 
-`cargo test --release --locked ask::speech`로 TTS 요약과 A2UI 본문 분리, 잘못된 메타데이터의 자동 수음 차단을 확인한다. 실제 발화 시험에서는 오디오 재생 중 마이크 표시가 꺼지고 수음 시 재생이 정지하는지 확인한다.
+`cargo test --release --locked ask::speech`로 TTS 요약과 A2UI 본문 분리, 잘못된 메타데이터의 자동 수음 차단을 확인한다. 작업과 답변 화면의 낭독 중에도 명령을 듣고 정지 요청에 재생이 중단되는지 확인한다.
 
 `ask::threads::tests::explicit_model_change_and_context`에서 모델 변경 명령과 인용, 일회 전환 뒤 복구, 최근 문답 전달을 외부 요청 없이 확인한다.
 
@@ -384,3 +384,9 @@ Vertex 설정 시 동일 문장으로 정상 응답과 gcloud 없는 PATH를 비
 날씨는 기상청 날씨누리 지역 코드 API와 관측·예보 HTML 응답을 사용한다. cargo test --locked --release --bin nirm ask::weather 로 지역 선택을, cargo test --locked --release --bin nirm live_weather -- --ignored --nocapture 로 가산동 실조회와 캐시를 확인한다. 날짜 경계나 관측 지연으로 자료가 오래되면 웹 검색으로 전환한다.
 
 작업 내역은 셸 래퍼, 폴더 이동과 연결 명령을 분리해 알려진 작업을 최대 3개까지 표시합니다. 알 수 없는 명령은 일반 표시로 남기고 인수와 출력은 감춥니다. 완료 이벤트에 상세 정보가 없어도 처음 표시한 작업 이름을 유지합니다. 검사는 `cargo test --locked --release --bin nirm ask::`로 실행합니다.
+
+### 공통 Presentation
+
+Rust 워커의 present는 continuous 입력에만 쓰며 기존 start의 출력 형식을 변경하지 않는다. 마이크 사용 전과 사용 중 logind 활성 세션을 확인한다. 받아쓰기 우선권은 별도 런타임 파일의 자문 잠금으로 알리고 실제 마이크는 기존 배타 잠금을 유지한다. yielded 후 새 epoch로 열고 과거 전사 결과는 폐기한다. 일반 승인 요청은 자동으로 실행하지 않는다.
+
+STT_NO_USAGE=1 환경에서 cargo test --locked --release --bin nirm 및 cargo test --locked --release --test pcm -- --ignored --test-threads=1로 제어 명령, 두 가상 입력 경로, 대기 요청별 결과 보존과 우선권 반환을 확인한다. 실제 계정과 개인 화면을 검증 입력으로 사용하지 않는다.

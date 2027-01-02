@@ -122,6 +122,9 @@ pub(super) struct Chat {
     handoff: String,
     pub waiting: Option<(u64, String, Sender<bool>, Instant)>,
     pub pending: VecDeque<String>,
+    pub receipts: VecDeque<(String, String)>,
+    batch: bool,
+    pub narration: String,
     session: Option<Connection>,
     context: VecDeque<(String, String)>,
     usage: Option<(u64, u64)>,
@@ -143,7 +146,7 @@ fn normalized(s: &str) -> String {
         .trim_end_matches(['.', '!', '?', '。'])
         .replace(' ', "")
 }
-fn selection(s: &str) -> Option<(usize, &str)> {
+pub(super) fn selection(s: &str) -> Option<(usize, &str)> {
     let s = s.trim().trim_end_matches(['.', '!', '?', '。']);
     for (n, names) in [
         ["1", "일"],
@@ -187,6 +190,15 @@ impl Chat {
             self.session = None;
             self.usage = None;
         }
+    }
+    fn receipt(&mut self, q: &str, answer: &str) {
+        if !self.batch {
+            return;
+        }
+        if self.receipts.len() == 16 {
+            self.receipts.pop_front();
+        }
+        self.receipts.push_back((q.to_owned(), answer.to_owned()));
     }
     fn remember(&mut self, q: String, a: String) {
         // Keep the full answer in the archive, but bound the text passed across agents.
@@ -252,6 +264,13 @@ impl Chat {
             self.question = q.clone();
             self.answer.clear();
             self.offer = None;
+        }
+        if self.pending.is_empty() {
+            self.batch = false;
+            self.receipts.clear();
+            self.narration.clear();
+        } else {
+            self.batch = true;
         }
         self.pending.push_back(q);
         true
@@ -327,7 +346,8 @@ impl Chat {
         self.waiting = None;
         self.spoken = false;
         self.session = None;
-        for q in self.pending.drain(..) {
+        while let Some(q) = self.pending.pop_front() {
+            self.receipt(&q, "중단 요청");
             archive::record("failed", &self.id, &q, "중단 요청");
         }
         self.revert_model();
@@ -998,6 +1018,14 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         }
                         let a_raw = a;
                         let (a, speech, wait) = super::speech::split(&a_raw);
+                        c.narration = speech.clone();
+                        c.receipt(&q, &a);
+                        if focus && idle && !c.pending.is_empty() && !c.viewing {
+                            super::speech::speak(
+                                format!("{}번째 답변이 도착했습니다. {}", c.receipts.len(), speech),
+                                false,
+                            );
+                        }
                         if focus && idle && c.pending.is_empty() {
                             if !c.viewing && !q.contains("저장하지") && !q.contains("기억하지")
                             {
@@ -1043,7 +1071,8 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         c.session = None;
                         c.revert_model();
                         c.waiting = None;
-                        for q in c.pending.drain(..) {
+                        while let Some(q) = c.pending.pop_front() {
+                            c.receipt(&q, "완료 미확인");
                             archive::record("failed", &c.id, &q, "완료 미확인");
                         }
                         c.answer =
@@ -1352,6 +1381,11 @@ mod tests {
             assert!(h.notify);
             for (c, name) in h.chats.iter_mut().zip(["A", "B"]) {
                 assert_eq!(c.context.len(), 3);
+                assert_eq!(c.receipts.len(), 3);
+                for (index, (q, a)) in c.receipts.iter().enumerate() {
+                    assert_eq!(q, &format!("{name}{index}"));
+                    assert_eq!(a, &format!("답 {name}{index}"));
+                }
                 assert_eq!(c.answer, format!("답 {name}2"));
                 c.usage = Some((69, 100));
                 drop(c.take_idle());
@@ -1364,4 +1398,18 @@ mod tests {
         });
         reset();
     }
+}
+
+#[test]
+fn queued_answers_survive_next_turn() {
+    let mut c = Chat::default();
+    c.receipt("한 건", "답");
+    assert!(c.receipts.is_empty());
+    c.batch = true;
+    for n in 1..=3 {
+        c.receipt(&format!("질문 {n}"), &format!("답변 {n}"));
+        c.progress.begin();
+    }
+    assert_eq!(c.receipts.len(), 3);
+    assert_eq!(c.receipts[0].1, "답변 1");
 }

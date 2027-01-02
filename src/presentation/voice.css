@@ -1,0 +1,21 @@
+.voice{display:flex;align-items:center;gap:10px;min-height:34px;color:var(--mint);font:500 14px/22px Pretendard,sans-serif}
+.meter{display:flex;align-items:center;justify-content:center;gap:2px;width:74px;height:32px;border-radius:9px;background:#1b302b}
+.meter i{width:3px;height:4px;border-radius:5px;background:currentColor;transition:height 96ms ease-out}
+.voice[data-state=idle] .meter i:nth-child(odd){height:8px}
+.voice[data-state=idle] .meter{animation:breathe 2.6s ease-in-out infinite}
+.voice[data-state=processing] i{animation:recognize .78s ease-in-out infinite}
+.voice[data-state=processing] i:nth-child(3n){animation-delay:-.26s}
+.voice[data-state=processing] i:nth-child(3n+1){animation-delay:-.52s}
+.voice[data-state=heard] .meter:before{content:"✓";font-size:18px}
+.voice[data-state=heard] i{display:none}
+.voice[data-state=heard] .meter{animation:confirm .32s ease-out}
+.voice:is([data-state=retry],[data-state=off]){color:var(--warning)}
+.voice[data-state=starting]{color:var(--muted)}
+.voice:is([data-state=starting],[data-state=off],[data-state=retry]) .meter{background:var(--action)}
+@keyframes breathe{50%{opacity:.62}}
+@keyframes recognize{50%{transform:scaleY(4)}}
+@keyframes confirm{from{background:#427d6c}}
+@media(prefers-reduced-motion:reduce){.voice *{animation:none!important;transition:none!important}}
+
+.voice:is([data-state=paused],[data-state=yield]){color:var(--warning)}
+.voice:is([data-state=paused],[data-state=yield]) .meter{background:var(--action)}

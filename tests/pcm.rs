@@ -100,3 +100,39 @@ fn public_levels_are_opt_in() {
         ]
     );
 }
+
+#[test]
+#[ignore = "requires offline Nano and ONNX Runtime"]
+fn presentation_yields_to_dictation_and_reopens_with_a_new_epoch() {
+    for mode in ["--plugin", "--worker"] {
+        let commands = [
+            json!({"op":"present","source":"pcm","mode":"continuous","epoch":1}),
+            silence(1, 3),
+            json!({"op":"start","source":"pcm","mode":"continuous","epoch":2}),
+            silence(1, 3),
+            silence(2, 3),
+            json!({"op":"stop","epoch":2}),
+            json!({"op":"present","source":"pcm","mode":"continuous","epoch":3}),
+            silence(3, 3),
+            json!({"op":"stop","epoch":3}),
+        ];
+        let events = exchange(mode, &commands);
+        let kinds: Vec<_> = events
+            .iter()
+            .map(|v| (v["epoch"].as_u64().unwrap(), v["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (1, "listening"),
+                (1, "level"),
+                (1, "stopped"),
+                (2, "listening"),
+                (2, "stopped"),
+                (3, "listening"),
+                (3, "level"),
+                (3, "stopped")
+            ]
+        );
+    }
+}

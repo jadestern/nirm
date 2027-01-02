@@ -6,6 +6,7 @@ mod codex;
 mod garden;
 mod inline;
 mod motion;
+mod presentation;
 mod progress;
 mod provider;
 mod reading;
@@ -46,6 +47,7 @@ pub struct Panel {
     departure: ink::Departure,
     opened: Instant,
     meter: ink::Meter,
+    voice: presentation::Voice,
     height: ink::Extent,
     width: ink::Extent,
     region: Option<Bounds<Pixels>>,
@@ -109,6 +111,7 @@ impl Panel {
                         focus,
                         phase: Phase::Listening,
                         meter: Default::default(),
+                        voice: Default::default(),
                         height: ink::Extent::new(142.),
                         width: ink::Extent::new(ink::WIDTH),
                         region: None,
@@ -163,7 +166,10 @@ impl Panel {
         if self.closing() {
             return;
         }
-        if !self.reduced && self.phase == Phase::Listening && self.meter.set(rms) {
+        if !self.reduced
+            && (self.phase == Phase::Listening || self.hands_free())
+            && self.meter.set(rms)
+        {
             cx.notify()
         }
     }
@@ -171,7 +177,11 @@ impl Panel {
         self.closing()
             || !matches!(
                 self.phase,
-                Phase::Listening | Phase::Finishing | Phase::Working
+                Phase::Listening
+                    | Phase::Finishing
+                    | Phase::Working
+                    | Phase::Answer
+                    | Phase::Failed
             ) && self.updated.elapsed() >= Duration::from_secs(300)
     }
     fn listen(&mut self, cx: &mut Context<Self>) {
@@ -182,6 +192,9 @@ impl Panel {
         });
         self.bound = None;
         self.approval = None;
+        self.voice.receipt = None;
+        self.voice.receipts.clear();
+        self.voice.narration.clear();
         self.previous = if self.phase == Phase::Answer {
             Some(reading::Previous::take(self))
         } else {
@@ -241,29 +254,6 @@ impl Panel {
         if confirmed {
             self.submit(cx);
         }
-    }
-    pub fn follow(&mut self, cx: &mut Context<Self>) {
-        let prompt = if self.surface.is_some() {
-            "답변을 기다리고 있어요".to_owned()
-        } else {
-            self.answer.clone()
-        };
-        self.listen(cx);
-        self.prompt = prompt;
-    }
-    pub fn restore(&mut self, cx: &mut Context<Self>) {
-        self.prompt.clear();
-        if let Some(prev) = self.previous.take() {
-            prev.restore(self, 0.);
-        }
-        HUB.with_borrow_mut(|h| h.picker = None);
-        cx.notify();
-    }
-    pub fn automatic(&self) -> bool {
-        !self.closing()
-            && self.phase == Phase::Answer
-            && !speech::busy()
-            && HUB.with_borrow_mut(|h| std::mem::take(&mut h.listen))
     }
     pub fn tap(&mut self, cx: &mut Context<Self>) -> bool {
         match self.phase {
@@ -356,6 +346,24 @@ impl Panel {
             }
             let c = h.current();
             self.question = c.question.clone();
+            self.voice.queued = c.pending.len().saturating_sub(1);
+            self.voice.latest = c.pending.back().cloned().unwrap_or_default();
+            self.voice.narration = c.narration.clone();
+            if c.receipts.len() != self.voice.receipts.len()
+                || c.receipts.back().map(|r| &r.0) != self.voice.receipts.last().map(|r| &r.0)
+            {
+                self.voice.receipts = c
+                    .receipts
+                    .iter()
+                    .map(|(q, a)| {
+                        (
+                            q.clone(),
+                            a2ui::Surface::parse(a).map_or_else(|| a.clone(), |ui| ui.plain()),
+                        )
+                    })
+                    .collect();
+                self.voice.receipt = None;
+            }
             self.progress = c.progress.clone();
             self.approval = None;
             if let Some((_, message, tx, _)) = &c.waiting {
@@ -366,9 +374,6 @@ impl Panel {
             } else {
                 self.phase = Phase::Working;
                 self.updated = Instant::now();
-                if c.pending.len() > 1 {
-                    self.progress.note = format!("추가 요청 {}건 대기 중", c.pending.len() - 1);
-                }
                 cx.notify();
             }
         });
@@ -448,9 +453,6 @@ impl Render for Panel {
                 .map_or("Codex", threads::Chat::name)
         });
         let (status, hint) = match self.phase {
-            Phase::Listening if !self.prompt.is_empty() => {
-                ("답변 듣는 중", "말을 마치면 자동 전송 · 15초 후 종료")
-            }
             Phase::Listening => ("질문 듣는 중", "오른쪽 Ctrl 짧게 · 완료 후 전송"),
             Phase::Finishing => ("질문 정리 중", "마지막 문장을 확인하고 있어요"),
             Phase::Preview => ("질문 확인", "오른쪽 Ctrl 짧게 · 전송"),
@@ -618,6 +620,83 @@ impl Render for Panel {
                     .child(question),
             );
         }
+        if working && (self.voice.queued > 0 || self.progress.since() >= 15) {
+            body = body.child(
+                div()
+                    .mt_2()
+                    .type_style(ink::LABEL)
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "현재 작업 진행 중  ·  추가 요청 {}건 대기  ·  마지막 활동 {}초 전",
+                        self.voice.queued,
+                        self.progress.since()
+                    )),
+            );
+        }
+        if working && self.voice.queued > 0 {
+            body = body.child(
+                div()
+                    .mt_1()
+                    .truncate()
+                    .type_style(ink::LABEL)
+                    .text_color(rgb(MINT))
+                    .child(format!(
+                        "접수됨  ·  {}",
+                        self.voice.latest.replace('\n', " ")
+                    )),
+            );
+        }
+        if self.presenting() && !self.voice.receipts.is_empty() {
+            let count = self.voice.receipts.len();
+            let index = self.voice.receipt.unwrap_or(count - 1);
+            let (q, a) = &self.voice.receipts[index];
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mt_2()
+                .type_style(ink::LABEL)
+                .text_color(rgb(MINT));
+            for (id, label, to) in [
+                ("prior", "‹ 이전", index.checked_sub(1)),
+                ("newer", "다음 ›", (index + 1 < count).then_some(index + 1)),
+            ] {
+                if let Some(n) = to {
+                    row = row.child(div().id(id).cursor_pointer().child(label).on_click(
+                        cx.listener(move |this, _, _, cx| this.show_receipt(Some(n), cx)),
+                    ))
+                }
+            }
+            let selected = self.voice.receipt.is_some();
+            let target = (!selected).then_some(index);
+            row = row.child(
+                div()
+                    .id("receipt")
+                    .cursor_pointer()
+                    .truncate()
+                    .child(format!(
+                        "답변 {}/{}  ·  {}  ·  {}",
+                        index + 1,
+                        count,
+                        if selected {
+                            "현재 작업으로"
+                        } else {
+                            "열기"
+                        },
+                        q
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_receipt(target, cx))),
+            );
+            body = body.child(row);
+            if selected || working {
+                body = body.child(
+                    div()
+                        .mt_1()
+                        .when(!selected, |d| d.line_clamp(2))
+                        .child(a.clone()),
+                );
+            }
+        }
         if working && !writing && !self.progress.note.is_empty() {
             body = body.child(
                 div()
@@ -627,7 +706,7 @@ impl Render for Panel {
                     .child(self.progress.note.clone()),
             );
         }
-        if self.progress.expanded || (working && !writing) {
+        if self.voice.receipt.is_none() && (self.progress.expanded || (working && !writing)) {
             let limit = if self.progress.expanded { 32 } else { 3 };
             let mut list = div().mt_2().flex().flex_col().gap_1();
             for step in self.progress.steps.iter().rev().take(limit) {
@@ -698,7 +777,7 @@ impl Render for Panel {
         } else {
             &self.answer
         };
-        if !visible.is_empty() && !self.progress.expanded {
+        if !visible.is_empty() && !self.progress.expanded && self.voice.receipt.is_none() {
             body = body.child(
                 div()
                     .mt_2()
@@ -716,11 +795,38 @@ impl Render for Panel {
                     }),
             )
         }
-        let mut footer = div().actions().child(if paging {
-            "오른쪽 Ctrl · 다음 페이지 / 이전 페이지"
+        let mut footer = if self.presenting() {
+            let paused = self.voice.paused;
+            let label = if paused {
+                "듣기 재개"
+            } else if self.voice.label.is_empty() {
+                "마이크 준비 중"
+            } else {
+                self.voice.label
+            };
+            div().actions().child(
+                div()
+                    .id("presentation-voice")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_color(rgb(if paused { ink::WARNING } else { MINT }))
+                    .when(!paused, |d| d.child(self.meter.wave(self.reduced)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.voice.paused = !this.voice.paused;
+                        this.voice.label = "";
+                        cx.notify()
+                    })),
+            )
         } else {
-            hint
-        });
+            div().actions().child(if paging {
+                "오른쪽 Ctrl · 다음 페이지 / 이전 페이지"
+            } else {
+                hint
+            })
+        };
         if let Some(surface) = &self.surface
             && !self.progress.expanded
             && self.phase == Phase::Answer

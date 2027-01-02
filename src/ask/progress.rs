@@ -42,6 +42,7 @@ pub(super) struct Step {
 #[derive(Default, Clone)]
 pub(super) struct Progress {
     start: Option<Instant>,
+    last: Option<Instant>,
     elapsed: Option<Duration>,
     accepted: bool,
     pub steps: VecDeque<Step>,
@@ -76,6 +77,11 @@ impl Progress {
             format!("{}분 {:02}초", secs / 60, secs % 60)
         }
     }
+    pub fn since(&self) -> u64 {
+        self.last
+            .or(self.start)
+            .map_or(0, |at| at.elapsed().as_secs())
+    }
     pub fn status(&self) -> &'static str {
         if !self.accepted {
             return "Codex 연결 중";
@@ -93,6 +99,7 @@ impl Progress {
         }
     }
     pub fn apply(&mut self, event: Event) {
+        self.last = Some(Instant::now());
         self.accepted = true;
         match event {
             Event::Accepted => {}

@@ -150,6 +150,36 @@ impl Surface {
             .as_ref()
             .is_some_and(|(_, at)| now.saturating_duration_since(*at).as_secs_f32() < 0.46)
     }
+    pub fn plain(&self) -> String {
+        let mut lines = Vec::new();
+        let mut stack = vec!["root"];
+        while let Some(id) = stack.pop() {
+            let node = &self.nodes[id];
+            if let Some(children) = node["children"].as_array() {
+                stack.extend(children.iter().rev().filter_map(|v| v.as_str()));
+            } else if let Some(child) = node["child"].as_str() {
+                stack.push(child);
+            } else if let Some(text) = node["text"].as_str().or_else(|| node["label"].as_str()) {
+                lines.push(text);
+            }
+        }
+        lines.join(" · ")
+    }
+    pub fn toggle_label(&mut self, label: &str) -> bool {
+        let mut ids = self.nodes.iter().filter(|(_, v)| {
+            v["label"]
+                .as_str()
+                .is_some_and(|s| s.replace(' ', "") == label)
+        });
+        let Some((id, _)) = ids.next() else {
+            return false;
+        };
+        if ids.next().is_some() {
+            return false;
+        }
+        self.toggle(&id.clone());
+        true
+    }
     fn toggle(&mut self, id: &str) {
         if let Some(n) = self.nodes.get_mut(id)
             && let Some(value) = n["value"].as_bool()

@@ -123,12 +123,12 @@ fn read(f: &File) -> io::Result<Option<libc::input_event>> {
     }
     Err(io::Error::other("input disconnected"))
 }
-struct Session {
+pub(crate) struct Session {
     bus: Connection,
     path: OwnedObjectPath,
 }
 impl Session {
-    fn connect() -> anyhow::Result<Self> {
+    pub(crate) fn connect() -> anyhow::Result<Self> {
         let bus = zbus::blocking::connection::Builder::system()?
             .method_timeout(Duration::from_millis(200))
             .build()?;
@@ -145,7 +145,7 @@ impl Session {
             .deserialize()?;
         Ok(Self { bus, path })
     }
-    fn unlocked(&self) -> bool {
+    pub(crate) fn unlocked(&self) -> bool {
         let Ok(proxy) = Proxy::new(
             &self.bus,
             "org.freedesktop.login1",

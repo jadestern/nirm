@@ -1,5 +1,6 @@
 //! stt/1 stdio and the tray's private live stream. The capture thread is the only
 //! event publisher. Inference can lag without blocking the microphone.
+use crate::presentation::{self, Guard, Lease, Priority};
 use crate::usage::{self, Key};
 use crate::{
     engine::{Engine, runtime},
@@ -118,6 +119,9 @@ struct Request {
 }
 #[derive(Default)]
 struct Capture {
+    lease: Option<Lease>,
+    guard_session: Option<Guard>,
+    presenting: bool,
     epoch: u64,
     mic: Option<Child>,
     from_mic: bool,
@@ -225,8 +229,32 @@ impl Worker {
         c.single = r.mode == "single";
         c.guard = r.wait_for_silence;
         c.from_mic = r.source == "mic";
+        c.presenting = r.op == "present";
+        if c.presenting && r.mode != "continuous" {
+            return self.stop("invalid_request");
+        }
+        if c.from_mic {
+            let priority = match (c.presenting, self.private) {
+                (false, _) => Priority::Dictation,
+                (true, true) => Priority::Answer,
+                (true, false) => Priority::External,
+            };
+            c.lease = Lease::new(&runtime(), priority).ok();
+            if c.presenting {
+                if c.lease.is_none() {
+                    return self.stop("device");
+                }
+                if c.lease.as_ref().unwrap().interrupted() {
+                    return self.stop("yielded");
+                }
+                c.guard_session = Guard::open();
+                if c.guard_session.is_none() {
+                    return self.stop("locked");
+                }
+            }
+        }
         c.draft = self.private && r.draft && !c.single;
-        c.levels = r.levels;
+        c.levels = r.levels || c.presenting;
         c.live = c.draft && r.live;
         if !self.private {
             usage::hit(if c.from_mic {
@@ -301,7 +329,7 @@ impl Worker {
         if r.epoch == 0 || r.epoch >= 1 << 53 {
             return self.stop("invalid_request");
         }
-        if r.op == "start" {
+        if matches!(r.op.as_str(), "start" | "present") {
             return self.start(r);
         }
         if self.cap.epoch != r.epoch {
@@ -535,6 +563,11 @@ impl Worker {
         if serde_json::to_vec(&v)?.len() >= 65536 {
             return self.stop("oversize");
         }
+        if c.presenting
+            && let Some(control) = v["text"].as_str().and_then(presentation::control)
+        {
+            v["control"] = json!(control);
+        }
         emit(v)?;
         if !self.private {
             usage::hit(Key::PluginResult);
@@ -597,6 +630,16 @@ pub fn run(private: bool) -> Result<()> {
             if buf.len() > 131072 {
                 w.stop("oversize")?;
                 break;
+            }
+        }
+        if w.cap.presenting {
+            if w.cap.lease.as_ref().is_some_and(Lease::interrupted) {
+                w.stop("yielded")?;
+                continue;
+            }
+            if w.cap.guard_session.as_mut().is_some_and(|g| !g.active()) {
+                w.stop("locked")?;
+                continue;
             }
         }
         loop {

@@ -12,6 +12,7 @@ mod hotkey;
 mod ink;
 mod learning;
 mod onnx;
+mod presentation;
 mod review;
 mod server;
 mod shortcuts;
