@@ -30,8 +30,8 @@ pub fn trigger(text: &str) -> bool {
     crate::snippets::panel_key(text).is_some_and(|name| {
         matches!(
             name.as_str(),
-            "패널 구문분석"
-                | "패널 구문분석해줘"
+            "패널 해석"
+                | "패널 해석해줘"
                 | "패널 영어분석"
                 | "패널 상변식"
                 | "패널 상변식으로"
@@ -137,7 +137,7 @@ impl Panel {
         let Some(data) = event.filter(|v| v["error"].is_null() && v["tokens"].is_array()) else {
             self.reader = None;
             speech::cancel();
-            self.apply(Update::Answer("독해 입력을 확인할 수 없어요. 영어 문장을 다시 선택하고 ‘구문 분석’이라고 말씀하세요. 복사한 글은 ‘복사한 내용 구문 분석’으로 요청하세요.".into()),cx);
+            self.apply(Update::Answer("독해 입력을 확인할 수 없어요. 영어 문장을 다시 선택하고 ‘해석’이라고 말씀하세요. 복사한 글은 ‘복사한 내용 해석’으로 요청하세요.".into()),cx);
             return true;
         };
         let now = Instant::now();
@@ -1426,13 +1426,23 @@ impl Reader {
 #[::core::prelude::v1::test]
 fn reader_triggers_are_explicit() {
     for q in [
-        "구문 분석.",
-        "구문분석해 줘",
+        "해석.",
+        "해석해 줘",
+        "복사한 내용 해석",
+        "선택한 문장 해석",
         "선택한 문장을 상변식으로 분석해 줘.",
     ] {
         assert!(trigger(q));
     }
-    for q in ["분석", "이거 분석하지 마", "구문 분석 말고 요약"] {
+    for q in [
+        "분석",
+        "구문 분석",
+        "구문 분석해 줘",
+        "해석하지 마",
+        "해석 말고 요약",
+        "이거 분석하지 마",
+        "구문 분석 말고 요약",
+    ] {
         assert!(!trigger(q));
     }
 }
@@ -1468,6 +1478,7 @@ fn reader_link_navigation() {
         "이 번.",
         "12번",
         "2번 들어가",
+        "해석",
         "이 뜻 알아요.",
         "세 번째 단어 알아요",
         "damaged 알아요",
