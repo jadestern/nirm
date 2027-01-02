@@ -15,9 +15,11 @@ pub enum Event {
     Toggle,
     Stop,
     Review,
+    Unlocked,
+    Job(String, u64, bool),
     Archive(V),
     Resume(V),
-    Forget(String),
+    Forget(String, u64),
     Clear,
     Draft,
     Quick,
@@ -104,6 +106,8 @@ struct Voice {
     sheet: Option<Sheet>,
     caption: Option<WindowHandle<Caption>>,
     panel: Option<WindowHandle<crate::ask::Panel>>,
+    badge: Option<WindowHandle<crate::ask::Badge>>,
+    restore_pending: bool,
     confirmation: Option<(WindowHandle<Caption>, Instant)>,
     began: Option<Instant>,
     fade: Option<Instant>,
@@ -127,7 +131,7 @@ impl Voice {
             "마지막 문장 확인 중"
         } else {
             match self.menu.mode {
-                None if self.presenting => "AI 음성 명령 대기",
+                None if self.presenting => "AI 대화 듣는 중",
                 None => "마이크 꺼짐 · 클릭해서 받아쓰기 시작",
                 Some(_) if self.began.is_none() => "연결 중",
                 Some(Mode::Ask) => "니름 질문 듣는 중",
@@ -168,7 +172,7 @@ impl Voice {
             writeln!(
                 self.stdin,
                 "{}",
-                json!({"op":"present","epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지"]})
+                json!({"op":"present","live":true,"epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지"]})
             )?;
             self.presenting = true;
             self.sync();
@@ -603,6 +607,15 @@ impl Voice {
     }
     async fn handle(&mut self, event: Event, cx: &mut AsyncApp) -> Result<bool> {
         let before = self.menu.clone();
+        if self.restore_pending
+            && matches!(
+                event,
+                Event::Unlocked | Event::Press | Event::Toggle | Event::Archive(_) | Event::Job(..)
+            )
+        {
+            crate::ask::restore();
+            self.restore_pending = false;
+        }
         let free = self.transcript.is_none() && self.sheet.is_none();
         if self
             .confirmation
@@ -646,6 +659,11 @@ impl Voice {
                     let _ = child.wait();
                 }
                 crate::ask::reset();
+                self.restore_pending = true;
+                self.menu.entries.clear();
+                self.menu.jobs = 0;
+                self.menu.unread = 0;
+                self.menu.approvals = 0;
                 // Lock and shutdown must clear sensitive pixels immediately.
                 if let Some(h) = self.panel.take() {
                     let _ = h.update(cx, |_, w, _| w.remove_window());
@@ -729,6 +747,15 @@ impl Voice {
                 }
             },
             Event::Term if free => self.open(cx, String::new(), false, false, true).await,
+            Event::Job(id, key, run) if free => {
+                self.close_panel(cx);
+                if let Ok(h) = cx.update(crate::ask::Panel::open).await {
+                    self.panel = Some(h);
+                    let _ = h.update(cx, |p, _, cx| p.reopen(id, key, run, cx));
+                } else {
+                    notify("작업 패널을 열 수 없습니다.")
+                }
+            }
             Event::Archive(spec) if free => {
                 self.close_panel(cx);
                 if self
@@ -742,7 +769,7 @@ impl Voice {
                     }
                 }
             }
-            Event::Forget(id) => crate::ask::forget(&id),
+            Event::Forget(id, key) => crate::ask::forget(&id, key),
             Event::Resume(data) if free => {
                 self.close_panel(cx);
                 crate::ask::resume(data);
@@ -767,6 +794,8 @@ impl Voice {
                     .is_some_and(|h| h.read_with(cx, |p, _| p.tracking()).unwrap_or(false));
                 let state = crate::ask::poll(visible, free);
                 self.menu.jobs = state.running;
+                self.menu.entries = state.entries;
+                self.menu.unread = state.unread;
                 self.menu.approvals = state.approvals;
                 if let Some(spec) = state.history {
                     let _ = self.tx.try_send(Event::Archive(spec));
@@ -834,6 +863,12 @@ impl Voice {
             }
             _ => {}
         }
+        let compact = self.menu.mode.is_none()
+            && self.panel.is_none()
+            && self.sheet.is_none()
+            && self.confirmation.is_none()
+            && self.caption.is_none();
+        crate::ask::Badge::sync(&mut self.badge, compact, &self.tx, cx).await;
         if before != self.menu
             || self.menu.review != self.sheet.is_some()
             || self.menu.count != self.history.0.len()
@@ -912,6 +947,8 @@ pub fn run(listen: bool) -> Result<()> {
         sheet: None,
         caption: None,
         panel: None,
+        badge: None,
+        restore_pending: false,
         confirmation: None,
         began: None,
         fade: None,
@@ -925,6 +962,7 @@ pub fn run(listen: bool) -> Result<()> {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         crate::ink::install(cx);
         gpui_component::init(cx);
+        crate::ask::restore();
         cx.spawn(async move |cx| {
             while let Ok(event) = rx.recv().await {
                 match voice.handle(event, cx).await {

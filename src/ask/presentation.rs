@@ -1,5 +1,4 @@
-//! The AI surface handles its own intents. No arbitrary background utterance
-//! goes into the conversation, approval path, dictation or history.
+//! A full conversation surface routes local controls before free-form follow-ups.
 use super::{HUB, Panel, Phase, reading, speech, threads};
 use gpui::{Context, Window, point, px};
 use serde_json::Value;
@@ -9,60 +8,33 @@ pub(super) struct Voice {
     pub paused: bool,
     pub label: &'static str,
     pub voiced: bool,
+    pub partial: String,
     pub queued: usize,
     pub latest: String,
     pub narration: String,
     pub receipts: Vec<(String, String)>,
     pub receipt: Option<usize>,
+    pub held: Option<(String, u64)>,
+    pub unread: Option<u64>,
 }
-fn question(text: &str, waiting: bool) -> Option<&str> {
-    let text = text.trim();
-    if text.is_empty() || crate::text::warning(text) {
-        return None;
-    }
-    for prefix in ["니름아", "니름", "추가 질문", "방향 변경"] {
-        if let Some(rest) = text.strip_prefix(prefix)
-            && rest.starts_with([' ', ',', '，'])
-            && !rest.trim_matches([' ', ',', '，']).is_empty()
-        {
-            return Some(if prefix == "방향 변경" {
-                text
-            } else {
-                rest.trim_start_matches([' ', ',', '，'])
-            });
+use crate::presentation::followup as question;
+impl Panel {
+    pub fn resume_held(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, key)) = self.voice.held.take() {
+            self.reopen(id, key, true, cx);
         }
     }
-    let key = text.trim_end_matches(['.', '?', '!']).replace(' ', "");
-    if matches!(
-        key.as_str(),
-        "화면공유승인"
-            | "화면공유중단"
-            | "화면안내종료"
-            | "현재작업중단해줘"
-            | "이전대화목록"
-            | "승인대기목록"
-    ) {
-        return Some(text);
+    pub fn acknowledge(&mut self, cx: &mut Context<Self>) {
+        if self.voice.receipt.is_none()
+            && let Some(key) = self.voice.unread
+            && crate::archive::journal(serde_json::json!(["read", key])) == true
+        {
+            HUB.with_borrow_mut(|h| h.current().ledger.unread.retain(|r| r.0 != key));
+            self.voice.unread = None;
+            self.mic_state("답변 확인됨", cx);
+            cx.notify();
+        }
     }
-    if waiting
-        && [
-            "해줘",
-            "알려줘",
-            "인가요",
-            "뭐야",
-            "어떻게",
-            "주세요",
-            "맞아",
-            "아니야",
-        ]
-        .iter()
-        .any(|s| key.ends_with(s))
-    {
-        return Some(text);
-    }
-    None
-}
-impl Panel {
     pub fn show_receipt(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         if index.is_some_and(|i| i >= self.voice.receipts.len()) {
             return;
@@ -79,7 +51,8 @@ impl Panel {
         self.presenting() && !self.voice.paused
     }
     pub fn mic_state(&mut self, label: &'static str, cx: &mut Context<Self>) {
-        if self.voice.label != label {
+        if self.voice.label != label || !self.voice.partial.is_empty() {
+            self.voice.partial.clear();
             self.voice.label = label;
             cx.notify();
         }
@@ -89,7 +62,7 @@ impl Panel {
             return;
         }
         match v["kind"].as_str().unwrap_or_default() {
-            "listening" => self.mic_state("명령 대기", cx),
+            "listening" => self.mic_state("바로 말씀하세요", cx),
             "level" => {
                 if let Some(rms) = v["rms"].as_f64() {
                     self.meter(rms as f32, cx)
@@ -98,6 +71,20 @@ impl Panel {
             "speech" => {
                 self.voice.voiced = speech::busy();
                 self.mic_state("듣고 있어요", cx)
+            }
+            "preview" => {
+                let text = crate::dictation::clean(v["text"].as_str().unwrap_or_default());
+                if !crate::text::warning(&text) {
+                    self.voice.partial = text
+                        .chars()
+                        .rev()
+                        .take(16)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    cx.notify();
+                }
             }
             "endpoint" => self.mic_state("인식 중", cx),
             "error" => match v["code"].as_str() {
@@ -109,7 +96,7 @@ impl Panel {
                 }
             },
             "final" => {
-                self.mic_state("명령 대기", cx);
+                self.mic_state("바로 말씀하세요", cx);
                 let text = crate::dictation::clean(v["text"].as_str().unwrap_or_default());
                 let cmd = text
                     .trim_end_matches(['.', '!', '?', '。'])
@@ -151,7 +138,15 @@ impl Panel {
                     }
                     _ => {}
                 }
-                let (waiting, picker) = HUB.with_borrow(|h| (h.listen, h.picker.is_some()));
+                if cmd == "대기요청이어서실행" {
+                    self.resume_held(cx);
+                    return;
+                }
+                if matches!(cmd.as_str(), "답변확인" | "답변확인했어" | "읽음처리") {
+                    self.acknowledge(cx);
+                    return;
+                }
+                let picker = HUB.with_borrow(|h| h.picker.is_some());
                 if let Some(n) = cmd
                     .strip_suffix("번답변")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -241,9 +236,12 @@ impl Panel {
                         {
                             Some(text.as_str())
                         } else {
-                            question(&text, waiting && !self.voice.voiced)
+                            question(&text, self.voice.voiced || speech::busy())
                         };
-                        let Some(q) = input else { return };
+                        let Some(q) = input else {
+                            self.mic_state("다시 말씀해 주세요", cx);
+                            return;
+                        };
                         speech::cancel();
                         self.listen(cx);
                         self.confirm(cx);
@@ -255,16 +253,4 @@ impl Panel {
             _ => {}
         }
     }
-}
-
-#[test]
-fn only_directed_followups() {
-    assert_eq!(question("옆에서 전화하는 중", false), None);
-    assert_eq!(question("I gave it up.", true), None);
-    assert_eq!(question("추가 질문, 몇 시야?", false), Some("몇 시야?"));
-    assert_eq!(
-        question("방향 변경, 다시 검토해", false),
-        Some("방향 변경, 다시 검토해")
-    );
-    assert_eq!(question("승인", true), None);
 }

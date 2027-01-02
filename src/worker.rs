@@ -255,7 +255,7 @@ impl Worker {
         }
         c.draft = self.private && r.draft && !c.single;
         c.levels = r.levels || c.presenting;
-        c.live = c.draft && r.live;
+        c.live = (c.draft || c.presenting) && r.live;
         if !self.private {
             usage::hit(if c.from_mic {
                 Key::PluginMic
@@ -403,7 +403,7 @@ impl Worker {
                 c.closed = true;
             }
             c.pending.push_back(meta.clone());
-            if c.live && matches!(reason, "pause" | "silence") {
+            if c.draft && c.live && matches!(reason, "pause" | "silence") {
                 c.settle = c.index + (47 - c.quiet) * 512
             }
         } else {

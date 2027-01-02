@@ -23,10 +23,19 @@ def connect(root):
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA secure_delete=ON")
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS chat_models(thread TEXT PRIMARY KEY, model TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS focus(id INTEGER PRIMARY KEY, thread TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS jobs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT NOT NULL, question TEXT NOT NULL,
+        model TEXT NOT NULL, state TEXT NOT NULL, stamp INTEGER NOT NULL,
+        activity TEXT NOT NULL DEFAULT '', item INTEGER UNIQUE);
+    CREATE INDEX IF NOT EXISTS job_order ON jobs(thread,id);
     CREATE TABLE IF NOT EXISTS items(
         id INTEGER PRIMARY KEY AUTOINCREMENT, stamp INTEGER NOT NULL, kind TEXT NOT NULL,
         thread TEXT NOT NULL, original TEXT NOT NULL, result TEXT NOT NULL,
         edited TEXT, star INTEGER NOT NULL DEFAULT 0);
+    CREATE TRIGGER IF NOT EXISTS remove_receipt AFTER DELETE ON items
+    BEGIN DELETE FROM jobs WHERE item=OLD.id; END;
     CREATE INDEX IF NOT EXISTS threads ON items(thread,stamp);
     """)
     if "handoff" not in {r[1] for r in db.execute("PRAGMA table_info(items)")}:
@@ -35,8 +44,128 @@ def connect(root):
     return db
 
 
+def journal(db, msg, now):
+    op, *args = msg
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if op == "recover":
+            for row in db.execute(
+                "SELECT * FROM jobs WHERE state='running'"
+            ).fetchall():
+                finish(
+                    db,
+                    row["id"],
+                    "failed",
+                    "완료 미확인 · 자동 재실행 안 함\n" + row["activity"],
+                    "",
+                    now,
+                )
+            active = db.execute("SELECT thread FROM focus WHERE id=1").fetchone()
+            if not active:
+                active = db.execute(
+                    "SELECT thread FROM items WHERE kind='ai' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                db.execute(
+                    "INSERT INTO focus VALUES(1,?)", (active[0] if active else "",)
+                )
+            active = active[0] if active else ""
+            chats = {}
+            for row in db.execute("""SELECT j.*, i.original,i.result FROM jobs j
+                    LEFT JOIN items i ON i.id=j.item ORDER BY j.id"""):
+                chat = chats.setdefault(row["thread"], dict(queue=[], inbox=[]))
+                if row["state"] == "queued":
+                    chat["queue"].append([row["id"], row["question"], row["model"]])
+                else:
+                    chat["inbox"].append([row["id"], row["original"], row["result"]])
+            if active:
+                chats.setdefault(active, dict(queue=[], inbox=[]))
+            for thread, chat in chats.items():
+                model = db.execute(
+                    "SELECT model FROM chat_models WHERE thread=?", (thread,)
+                ).fetchone()
+                if model:
+                    chat["model"] = model[0]
+                turns = db.execute(
+                    """SELECT original,result,handoff FROM items
+                    WHERE thread=? AND kind='ai' ORDER BY id DESC LIMIT 10""",
+                    (thread,),
+                )
+                chat["turns"] = [list(t) for t in turns][::-1]
+            return [active, chats]
+        if op == "add":
+            thread, question, model = args
+            return db.execute(
+                """INSERT INTO jobs(thread,question,model,state,stamp)
+                VALUES(?,?,?,'queued',?)""",
+                (thread, question, model, now),
+            ).lastrowid
+        if op == "model":
+            db.execute("INSERT OR REPLACE INTO chat_models VALUES(?,?)", args)
+            return True
+        if op == "focus":
+            db.execute("INSERT OR REPLACE INTO focus VALUES(1,?)", args)
+            return True
+        if op == "claim":
+            return (
+                db.execute(
+                    """UPDATE jobs SET state='running',stamp=?
+                WHERE id=? AND state='queued' AND NOT EXISTS
+                (SELECT 1 FROM jobs b WHERE b.thread=jobs.thread AND b.id<jobs.id
+                AND b.state IN ('queued','running'))""",
+                    (now, *args),
+                ).rowcount
+                == 1
+            )
+        if op == "unsent":
+            return (
+                db.execute(
+                    "UPDATE jobs SET state='queued' WHERE id=? AND state='running'",
+                    args,
+                ).rowcount
+                == 1
+            )
+        if op == "progress":
+            return (
+                db.execute(
+                    """UPDATE jobs SET activity=?,stamp=?
+                WHERE id=? AND state='running'""",
+                    (args[1], now, args[0]),
+                ).rowcount
+                == 1
+            )
+        if op == "read":
+            db.execute("DELETE FROM jobs WHERE id=? AND item IS NOT NULL", args)
+            return True
+        if op == "cancel":
+            db.execute("DELETE FROM jobs WHERE thread=? AND item IS NULL", args)
+            return True
+        if op == "finish":
+            return finish(db, *args, now)
+        raise ValueError("unknown operation")
+
+
+def finish(db, key, kind, answer, handoff, now):
+    row = db.execute(
+        "SELECT * FROM jobs WHERE id=? AND state='running'", (key,)
+    ).fetchone()
+    if not row:
+        return False
+    item = db.execute(
+        """INSERT INTO items(stamp,kind,thread,original,result,handoff)
+        VALUES(?,?,?,?,?,?)""",
+        (now, kind, row["thread"], row["question"], answer, handoff),
+    )
+    db.execute(
+        """UPDATE jobs SET state='unread',question='',activity='',item=?
+        WHERE id=?""",
+        (item.lastrowid, key),
+    )
+    return True
+
+
 def purge(db, now):
     with db:
+        db.execute("DELETE FROM jobs WHERE item IS NULL AND stamp<=?", (now - 7 * DAY,))
         db.execute(
             """DELETE FROM items WHERE NOT star AND
             ((kind='stt' AND stamp<=?) OR (kind='failed' AND stamp<=?) OR
@@ -75,16 +204,16 @@ def corrections(db, row):
             return None
         x, y = a.split(), b.split()
         edits = [
-            (i, j, k, l)
-            for op, i, j, k, l in difflib.SequenceMatcher(
+            (i, j, k, end)
+            for op, i, j, k, end in difflib.SequenceMatcher(
                 None, x, y, autojunk=False
             ).get_opcodes()
             if op != "equal"
         ]
         if len(edits) != 1:
             return None
-        i, j, k, l = edits[0]
-        if j - i != 1 or l - k != 1:
+        i, j, k, end = edits[0]
+        if j - i != 1 or end - k != 1:
             return None
         old, new = (w.strip(".,!?") for w in (x[i], y[k]))
         if old == new or any(not w.isalpha() or len(w) > 80 for w in (old, new)):
@@ -284,12 +413,16 @@ def window(db, spec):
                     != QMessageBox.Yes
                 ):
                     return
+                receipt = db.execute(
+                    "SELECT id FROM jobs WHERE item=?", (key,)
+                ).fetchone()
                 db.execute("DELETE FROM items WHERE id=?", (key,))
                 if r["kind"] == "ai":
                     db.execute(
                         "UPDATE items SET handoff='' WHERE thread=?", (r["thread"],)
                     )
-                    emit(["deleted", r["thread"]])
+                if r["kind"] == "ai" or receipt:
+                    emit(["deleted", r["thread"], receipt[0] if receipt else 0])
             if op == "save" and r["kind"] == "stt" and body.toPlainText().strip():
                 db.execute(
                     "UPDATE items SET edited=? WHERE id=?", (body.toPlainText(), key)
@@ -326,7 +459,15 @@ if __name__ == "__main__":
     db = connect(root)
     now = int(time.time())
     purge(db, now)
-    if sys.argv[1] == "recent":
+    if sys.argv[1] == "journal":
+        db.execute("PRAGMA busy_timeout=250")
+        for line in sys.stdin:
+            try:
+                response = journal(db, json.loads(line), int(time.time()))
+            except (ValueError, sqlite3.Error):
+                response = None
+            print(json.dumps(response, ensure_ascii=False), flush=True)
+    elif sys.argv[1] == "recent":
         for row in db.execute(
             "SELECT * FROM items WHERE id IN (SELECT max(id) FROM items WHERE kind='ai' GROUP BY thread) ORDER BY stamp DESC,id DESC LIMIT 50"
         ):

@@ -63,7 +63,14 @@ class Presentation(QWidget):
         hints = list(
             dict.fromkeys(["잠깐 듣지 마", "닫기", "반복", "정지", *self.hints])
         )[:32]
-        self.send("present", mode="continuous", source="mic", hints=hints, levels=True)
+        self.send(
+            "present",
+            mode="continuous",
+            source="mic",
+            hints=hints,
+            levels=True,
+            live=True,
+        )
 
     def indicate(self, state, label, delay=0):
         self.voice_reset.stop()
@@ -112,6 +119,14 @@ class Presentation(QWidget):
             elif kind == "speech":
                 self.current_utterance = event.get("utterance")
                 self.indicate("speech", "듣고 있어요")
+            elif kind == "preview" and event.get("utterance") == self.current_utterance:
+                text = " ".join(event.get("text", "").split())
+                if (
+                    text
+                    and not self.echo(text)
+                    and any("가" <= c <= "힣" for c in text)
+                ):
+                    self.indicate("speech", text[-14:])
             elif kind == "endpoint":
                 self.indicate("processing", "인식 중")
             elif kind == "final":

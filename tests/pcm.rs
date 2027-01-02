@@ -112,7 +112,7 @@ fn presentation_yields_to_dictation_and_reopens_with_a_new_epoch() {
             silence(1, 3),
             silence(2, 3),
             json!({"op":"stop","epoch":2}),
-            json!({"op":"present","source":"pcm","mode":"continuous","epoch":3}),
+            json!({"op":"present","source":"pcm","mode":"continuous","live":true,"epoch":3}),
             silence(3, 3),
             json!({"op":"stop","epoch":3}),
         ];

@@ -93,9 +93,57 @@ pub fn control(text: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+// Conversation consumers accept ordinary speech while the surface is open.
+// Never turn playback into another request. Explicit controls are routed first.
+pub fn followup(text: &str, playback: bool) -> Option<&str> {
+    let text = text.trim();
+    let key = text
+        .trim_end_matches(['.', '?', '!', '。'])
+        .replace(' ', "");
+    if !key.chars().any(char::is_alphanumeric)
+        || crate::text::warning(text)
+        || matches!(key.as_str(), "승인" | "승인해줘" | "거절" | "거절해줘")
+    {
+        return None;
+    }
+    for prefix in ["니름아", "니름", "추가 질문", "방향 변경"] {
+        if let Some(rest) = text.strip_prefix(prefix)
+            && rest.starts_with([' ', ',', '，'])
+        {
+            let rest = rest.trim_start_matches([' ', ',', '，']);
+            return (!rest.is_empty()).then_some(if prefix == "방향 변경" {
+                text
+            } else {
+                rest
+            });
+        }
+    }
+    (!playback).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_conversation_does_not_require_a_prefix_or_question_ending() {
+        for q in [
+            "내일은?",
+            "서울 말고 부산",
+            "조금 더 간결하게 정리해 봐",
+            "Can you explain that?",
+        ] {
+            assert_eq!(followup(q, false), Some(q));
+        }
+        for q in ["승인", "승인해줘.", "[인식되지 않은 구간]", " ... "] {
+            assert_eq!(followup(q, false), None);
+        }
+        assert_eq!(followup("낭독 중인 문장", true), None);
+        assert_eq!(followup("추가 질문, 몇 시야?", true), Some("몇 시야?"));
+        assert_eq!(
+            followup("방향 변경, 다시 검토해", true),
+            Some("방향 변경, 다시 검토해")
+        );
+    }
     #[test]
     fn priority_is_released_on_drop() {
         let dir = std::env::temp_dir().join(format!("nirm-voice-{}", std::process::id()));

@@ -45,6 +45,7 @@ pub fn connect(tx: Sender<Event>, status: Status) -> anyhow::Result<Connection> 
     for (system, interface, member) in [
         (false, "org.freedesktop.ScreenSaver", "ActiveChanged"),
         (true, "org.freedesktop.login1.Session", "Lock"),
+        (true, "org.freedesktop.login1.Session", "Unlock"),
         (true, "org.freedesktop.login1.Manager", "PrepareForSleep"),
     ] {
         let tx = tx.clone();
@@ -62,6 +63,8 @@ pub fn connect(tx: Sender<Event>, status: Status) -> anyhow::Result<Connection> 
             for msg in MessageIterator::for_match_rule(rule, &conn, Some(8))?.flatten() {
                 if member == "Lock" || msg.body().deserialize::<bool>().unwrap_or(false) {
                     let _ = tx.try_send(Event::Stop);
+                } else if crate::hotkey::Session::connect().is_ok_and(|s| s.unlocked()) {
+                    let _ = tx.try_send(Event::Unlocked);
                 }
             }
             Ok(())
@@ -109,6 +112,8 @@ pub struct Menu {
     pub mode: Option<Mode>,
     pub ready: bool,
     pub review: bool,
+    pub entries: Vec<(String, String, u64, bool)>,
+    pub unread: usize,
     pub jobs: usize,
     pub approvals: usize,
     pub count: usize,
@@ -128,8 +133,8 @@ impl Tray for Icon {
     }
     fn title(&self) -> String {
         format!(
-            "{} · 작업 {} · 승인 {}",
-            self.menu.state, self.menu.jobs, self.menu.approvals
+            "{} · 작업 {} · 승인 {} · 미확인 {}",
+            self.menu.state, self.menu.jobs, self.menu.approvals, self.menu.unread
         )
     }
     fn tool_tip(&self) -> ToolTip {
@@ -145,7 +150,7 @@ impl Tray for Icon {
         } else {
             match self.menu.mode {
                 None if self.menu.approvals > 0 => WARNING,
-                None if self.menu.jobs > 0 => MINT,
+                None if self.menu.entries.iter().any(|r| r.2 != 0) || self.menu.jobs > 0 => MINT,
                 None => MUTED,
                 Some(Mode::Ask | Mode::Push) => MINT,
                 Some(Mode::Live | Mode::Quick | Mode::Draft) => 0xcda1ff,
@@ -196,7 +201,19 @@ impl Tray for Icon {
             }
             .into()
         };
-        vec![
+        let mut list = vec![];
+        if !m.entries.is_empty() {
+            list.push(item(
+                &format!("니름 AI · 진행 {} · 미확인 {}", m.jobs, m.unread),
+                false,
+                Event::Review,
+            ));
+            for (label, id, key, run) in &m.entries {
+                list.push(item(label, free, Event::Job(id.clone(), *key, *run)));
+            }
+            list.push(MenuItem::Separator);
+        }
+        list.extend(vec![
             item(
                 "히스토리…",
                 free && std::env::var_os("NIRM_NO_HISTORY").is_none(),
@@ -249,7 +266,8 @@ impl Tray for Icon {
                 Event::Stats,
             ),
             item("종료", true, Event::Exit),
-        ]
+        ]);
+        list
     }
 }
 

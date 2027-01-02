@@ -2,6 +2,8 @@
 mod a2ui;
 mod activity;
 mod agent;
+mod badge;
+pub(crate) use badge::Badge;
 mod codex;
 mod garden;
 mod inline;
@@ -10,6 +12,8 @@ mod presentation;
 mod progress;
 mod provider;
 mod reading;
+mod recovery;
+pub use recovery::restore;
 mod screen;
 pub(crate) mod speech;
 mod threads;
@@ -193,6 +197,8 @@ impl Panel {
         self.bound = None;
         self.approval = None;
         self.voice.receipt = None;
+        self.voice.held = None;
+        self.voice.unread = None;
         self.voice.receipts.clear();
         self.voice.narration.clear();
         self.previous = if self.phase == Phase::Answer {
@@ -333,6 +339,45 @@ impl Panel {
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.refresh(cx);
     }
+    pub fn reopen(&mut self, id: String, key: u64, run: bool, cx: &mut Context<Self>) {
+        let selected = HUB.with_borrow_mut(|h| {
+            let Some(c) = h.chats.iter_mut().find(|c| c.id == id) else {
+                return None;
+            };
+            let mut answer = None;
+            if run {
+                if !c.restart_queue(key) {
+                    return None;
+                }
+            } else if key==0 && let Some((first,_,_))=c.ledger.held.front(){
+                self.voice.held=Some((id.clone(),*first));
+                let list=c.ledger.held.iter().enumerate().map(|(i,(_,q,_))|format!("{} · {}",i+1,q)).collect::<Vec<_>>().join("\n");
+                answer=Some((format!("대기 요청 {}건",c.ledger.held.len()),format!("실행을 시작하지 않은 요청입니다. 앞선 작업의 결과를 확인한 뒤 이어서 실행하세요.\n\n{list}")));
+            } else if key != 0 {
+                let i = c.ledger.unread.iter().position(|r| r.0 == key)?;
+                let (_, q, a) = c.ledger.unread[i].clone();
+                answer = Some((q, a));
+            }
+            h.switch(id.clone());
+            h.touch();
+            Some(answer)
+        });
+        match selected {
+            None => self.apply(
+                Update::Answer("작업 상태가 바뀌었습니다. 트레이에서 다시 확인하세요.".into()),
+                cx,
+            ),
+            Some(Some((q, a))) => {
+                self.question = q;
+                self.apply(Update::Answer(a), cx);
+                self.voice.unread = (key != 0).then_some(key);
+            }
+            Some(None) => {
+                self.bound = Some(id);
+                self.refresh(cx);
+            }
+        }
+    }
     pub fn tracking(&self) -> bool {
         self.bound.is_some() && !self.closing()
     }
@@ -369,6 +414,13 @@ impl Panel {
             if let Some((_, message, tx, _)) = &c.waiting {
                 self.apply(Update::Approval(message.clone(), tx.clone()), cx);
             } else if c.pending.is_empty() && !(c.viewing && c.answer.is_empty()) {
+                self.voice.unread = c
+                    .ledger
+                    .unread
+                    .iter()
+                    .rev()
+                    .find(|(_, q, a)| q == &c.question && a == &c.answer)
+                    .map(|r| r.0);
                 self.apply(Update::Answer(c.answer.clone()), cx);
                 self.prompt = c.offer.clone().unwrap_or_default();
             } else {
@@ -799,6 +851,8 @@ impl Render for Panel {
             let paused = self.voice.paused;
             let label = if paused {
                 "듣기 재개"
+            } else if !self.voice.partial.is_empty() {
+                self.voice.partial.as_str()
             } else if self.voice.label.is_empty() {
                 "마이크 준비 중"
             } else {
@@ -813,8 +867,9 @@ impl Render for Panel {
                     .cursor_pointer()
                     .text_color(rgb(if paused { ink::WARNING } else { MINT }))
                     .when(!paused, |d| d.child(self.meter.wave(self.reduced)))
-                    .child(label)
+                    .child(label.to_owned())
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.voice.partial.clear();
                         this.voice.paused = !this.voice.paused;
                         this.voice.label = "";
                         cx.notify()
@@ -827,6 +882,29 @@ impl Render for Panel {
                 hint
             })
         };
+        if self.voice.held.is_some() {
+            footer = footer.child(
+                div()
+                    .id("resume-held")
+                    .cursor_pointer()
+                    .text_color(rgb(MINT))
+                    .child("대기 요청 이어서 실행")
+                    .on_click(cx.listener(|this, _, _, cx| this.resume_held(cx))),
+            );
+        }
+        if self.phase == Phase::Answer
+            && self.voice.unread.is_some()
+            && self.voice.receipt.is_none()
+        {
+            footer = footer.child(
+                div()
+                    .id("acknowledge")
+                    .cursor_pointer()
+                    .text_color(rgb(MINT))
+                    .child("답변 확인")
+                    .on_click(cx.listener(|this, _, _, cx| this.acknowledge(cx))),
+            );
+        }
         if let Some(surface) = &self.surface
             && !self.progress.expanded
             && self.phase == Phase::Answer
@@ -1009,6 +1087,24 @@ pub fn demo() {
     gpui_platform::application().run(|cx|{
  cx.set_quit_mode(gpui::QuitMode::Explicit);
  ink::install(cx);
+ if std::env::var_os("NIRM_DEMO_ACTIVITY").is_some() {
+    HUB.with_borrow_mut(|h| {
+        let c=h.current();
+        c.progress.begin();
+        c.pending.extend(["합성 작업","추가 요청","다음 요청"].map(String::from));
+        c.ledger.unread.push_back((1,"예시".into(),"완료".into()));
+    });
+    cx.spawn(async move|cx|{
+        let mut handle=None;
+        let (tx,_rx)=async_channel::unbounded();
+        for _ in 0..50 {
+            Badge::sync(&mut handle,true,&tx,cx).await;
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+        }
+        cx.update(|cx|cx.quit());
+    }).detach();
+    return;
+ }
  let task=Panel::open(cx);
  cx.spawn(async move|cx|{
  let h=task.await.unwrap();

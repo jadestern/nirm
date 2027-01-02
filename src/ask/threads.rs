@@ -6,7 +6,7 @@ use super::{
     provider::{Claude, Engine},
 };
 use crate::archive;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -119,16 +119,17 @@ pub(super) struct Chat {
     pub(super) viewing: bool,
     frames: u8,
     spoken: bool,
-    handoff: String,
+    pub(super) handoff: String,
     pub waiting: Option<(u64, String, Sender<bool>, Instant)>,
     pub pending: VecDeque<String>,
     pub receipts: VecDeque<(String, String)>,
-    batch: bool,
+    pub(super) ledger: super::recovery::Ledger,
+    pub(super) batch: bool,
     pub narration: String,
-    session: Option<Connection>,
+    pub(super) session: Option<Connection>,
     context: VecDeque<(String, String)>,
     usage: Option<(u64, u64)>,
-    model: Engine,
+    pub(super) model: Engine,
     turn: Option<String>,
     revert: Option<Engine>,
     pub touched: u64,
@@ -200,7 +201,7 @@ impl Chat {
         }
         self.receipts.push_back((q.to_owned(), answer.to_owned()));
     }
-    fn remember(&mut self, q: String, a: String) {
+    pub(super) fn remember(&mut self, q: String, a: String) {
         // Keep the full answer in the archive, but bound the text passed across agents.
         let q = q.chars().take(1600).collect();
         let a = a.chars().take(3000).collect();
@@ -254,9 +255,23 @@ impl Chat {
                 serde_json::json!(previous)
             )
         });
-        if (self.pending.is_empty() || self.model == Engine::Codex)
-            && !self.dispatch(revised.as_deref().unwrap_or(&q))
-        {
+        if !self.ledger.held.is_empty() {
+            crate::desktop::notify("이전 대기 요청을 먼저 이어서 실행하거나 중단하세요.");
+            return false;
+        }
+        archive::journal(json!([
+            "model",
+            self.id,
+            self.revert.unwrap_or(self.model).label()
+        ]));
+        let Some(key) = archive::journal(json!(["add", self.id, q, self.model.label()])).as_u64()
+        else {
+            return false;
+        };
+        self.ledger.ids.push_back(key);
+        if self.pending.is_empty() && !self.claim(revised.as_deref().unwrap_or(&q)) {
+            self.pending.push_back(q);
+            self.hold();
             return false;
         }
         if self.pending.is_empty() {
@@ -320,7 +335,7 @@ impl Chat {
         self.pending.push_back(q);
         true
     }
-    fn dispatch(&mut self, q: &str) -> bool {
+    pub(super) fn dispatch(&mut self, q: &str) -> bool {
         super::speech::prepare();
         // Take the old session out before constructing the bounded history.
         let reusable = self
@@ -342,6 +357,9 @@ impl Chat {
         true
     }
     fn stop(&mut self) {
+        archive::journal(json!(["cancel", self.id]));
+        self.ledger.ids.clear();
+        self.ledger.held.clear();
         self.turn = None;
         self.waiting = None;
         self.spoken = false;
@@ -445,8 +463,9 @@ impl Hub {
     pub fn touch(&mut self) {
         let tick = self.next();
         self.current().touched = tick;
+        archive::journal(json!(["focus", self.active]));
     }
-    fn switch(&mut self, id: String) {
+    pub(super) fn switch(&mut self, id: String) {
         self.end_guide();
         if self.active != id {
             super::speech::cancel();
@@ -455,6 +474,7 @@ impl Hub {
             drop(old.take_idle());
         }
         self.active = id;
+        archive::journal(json!(["focus", self.active]));
         self.picker = None;
     }
     fn list(&mut self) -> Route {
@@ -683,6 +703,7 @@ impl Hub {
                 if let Some((_, q)) = once {
                     return Route::Send(q.into());
                 }
+                archive::journal(json!(["model", c.id, model.label()]));
                 return Route::Message(format!(
                     "{} · 다음 요청에 최근 대화 맥락을 함께 보냅니다.",
                     model.label()
@@ -731,7 +752,7 @@ impl Hub {
             {
                 self.picker = None;
                 let c = self.current();
-                if c.pending.is_empty() {
+                if c.pending.is_empty() && c.ledger.held.is_empty() {
                     return Route::Message("실행 중인 작업이 없습니다.".into());
                 }
                 c.stop();
@@ -854,14 +875,32 @@ pub fn reset() {
     super::speech::cancel();
     HUB.with_borrow_mut(|h| *h = Hub::default())
 }
-pub fn forget(id: &str) {
+pub fn forget(id: &str, key: u64) {
     HUB.with_borrow_mut(|h| {
         h.picker = None;
         h.recent = None;
         if h.active == id {
             h.end_guide();
         }
-        h.chats.retain(|c| c.id != id || !c.pending.is_empty());
+        if let Some(c) = h.chats.iter_mut().find(|c| c.id == id) {
+            c.ledger.unread.retain(|r| r.0 != key);
+        }
+        h.chats.retain(|c| {
+            c.id != id
+                || !c.pending.is_empty()
+                || !c.ledger.held.is_empty()
+                || !c.ledger.unread.is_empty()
+        });
+        if let Some(c) = h.chats.iter_mut().find(|c| c.id == id) {
+            c.context.clear();
+            c.handoff.clear();
+            c.receipts.clear();
+            if c.pending.is_empty() {
+                c.session = None;
+                c.answer.clear();
+                c.question.clear();
+            }
+        }
         if !h.chats.iter().any(|c| c.id == h.active) {
             h.active.clear();
         }
@@ -895,6 +934,8 @@ pub fn resume(data: Value) {
     });
 }
 pub struct Status {
+    pub entries: Vec<(String, String, u64, bool)>,
+    pub unread: usize,
     pub running: usize,
     pub approvals: usize,
     pub changed: bool,
@@ -908,6 +949,8 @@ pub fn poll(visible: bool, idle: bool) -> Status {
     });
     HUB.with_borrow_mut(|h| {
         let mut status = Status {
+            entries: vec![],
+            unread: 0,
             running: 0,
             approvals: 0,
             changed: false,
@@ -1042,7 +1085,7 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         }
                         h.serial += 1;
                         c.touched = h.serial;
-                        archive::answer(&c.id, &q, &a, &c.handoff);
+                        let saved = c.complete(&q, &a, "ai");
                         c.remember(q, a.clone());
                         c.answer = a;
                         c.revert_model();
@@ -1051,8 +1094,8 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                             let q = next.clone();
                             c.question = q.clone();
                             c.progress.begin();
-                            if c.model == Engine::Claude && !c.dispatch(&q) {
-                                c.stop();
+                            if !saved || !c.claim(&q) {
+                                c.hold();
                                 c.answer = "연결을 확인해 주세요.".into();
                             }
                         } else if !focus {
@@ -1071,9 +1114,14 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         c.session = None;
                         c.revert_model();
                         c.waiting = None;
-                        while let Some(q) = c.pending.pop_front() {
+                        if let Some(q) = c.pending.pop_front() {
                             c.receipt(&q, "완료 미확인");
-                            archive::record("failed", &c.id, &q, "완료 미확인");
+                            c.complete(
+                                &q,
+                                "완료 미확인 · 재시도 전에 결과를 확인하세요.",
+                                "failed",
+                            );
+                            c.hold();
                         }
                         c.answer =
                             "작업 완료를 확인하지 못했습니다. 재시도 전에 결과를 확인하세요."
@@ -1085,6 +1133,18 @@ pub fn poll(visible: bool, idle: bool) -> Status {
                         break;
                     }
                 }
+            }
+            c.report(&mut status);
+            if c.id == h.active
+                && !c.question.is_empty()
+                && c.pending.is_empty()
+                && c.ledger.held.is_empty()
+                && c.ledger.unread.is_empty()
+                && !c.viewing
+            {
+                status
+                    .entries
+                    .push(("최근 대화 다시 열기".into(), c.id.clone(), 0, false));
             }
             status.running += usize::from(!c.pending.is_empty());
             status.approvals += usize::from(c.waiting.is_some());
@@ -1412,4 +1472,25 @@ fn queued_answers_survive_next_turn() {
     }
     assert_eq!(c.receipts.len(), 3);
     assert_eq!(c.receipts[0].1, "답변 1");
+}
+
+#[test]
+fn recovery_restores_context_without_replaying_work() {
+    let mut h = Hub::default();
+    super::recovery::hydrate(
+        &mut h,
+        json!(["t",{"t":{
+            "turns":[["질문","원래 답변","과거 요약"]],
+            "queue":[[4,"아직 보내지 않은 요청","Claude"]],
+            "inbox":[[3,"도중에 끊긴 요청","완료 미확인"]]
+        }}]),
+    );
+    assert_eq!(h.active, "t");
+    let c = h.current();
+    assert!(c.session.is_none() && c.pending.is_empty() && c.waiting.is_none());
+    assert!(c.prompt("다음").contains("과거 요약"));
+    assert!(!c.prompt("다음").contains("도중에 끊긴 요청"));
+    assert!(!c.restart_queue(3));
+    assert_eq!(c.ledger.held.len(), 1);
+    assert_eq!(c.ledger.unread.len(), 1);
 }

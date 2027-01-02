@@ -90,7 +90,8 @@ pub fn open(tx: async_channel::Sender<Event>, spec: Value) -> anyhow::Result<Chi
             match data[0].as_str() {
                 Some("deleted") => {
                     if let Some(id) = data[1].as_str() {
-                        let _ = tx.try_send(Event::Forget(id.into()));
+                        let _ =
+                            tx.try_send(Event::Forget(id.into(), data[2].as_u64().unwrap_or(0)));
                     }
                 }
                 Some("resume") => {
@@ -120,4 +121,42 @@ fn register(a: &str, b: &str) -> anyhow::Result<()> {
     let new = format!("{}\n{a} => {b}\n", old.trim_end());
     text::rules(&new)?;
     text::save(text::SPELL, &old, &new)
+}
+
+// Acknowledged writes fence delivery to an agent. Never retry a lost acknowledgement.
+thread_local! {
+    static JOURNAL: std::cell::RefCell<Option<(Child, BufReader<std::process::ChildStdout>)>> = const { std::cell::RefCell::new(None) };
+}
+pub fn journal(request: Value) -> Value {
+    if WRITER.get().is_none() {
+        return match request[0].as_str() {
+            Some("recover") => Value::Null,
+            Some("add") => json!(0),
+            _ => json!(true),
+        };
+    }
+    let result = JOURNAL
+        .with_borrow_mut(|slot| -> Option<Value> {
+            if slot.is_none() {
+                let mut child = helper("journal").spawn().ok()?;
+                let reader = BufReader::new(child.stdout.take()?);
+                *slot = Some((child, reader));
+            }
+            let (child, reader) = slot.as_mut()?;
+            writeln!(child.stdin.as_mut()?, "{request}").ok()?;
+            let mut line = String::new();
+            reader.read_line(&mut line).ok()?;
+            serde_json::from_str(&line).ok()
+        })
+        .unwrap_or_default();
+    if result.is_null() {
+        JOURNAL.with_borrow_mut(|slot| {
+            if let Some((mut child, _)) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        });
+        notify("작업 기록 저장소를 확인하세요. 확인되지 않은 요청은 전송하지 않습니다.");
+    }
+    result
 }

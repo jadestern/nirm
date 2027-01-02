@@ -390,3 +390,13 @@ Vertex 설정 시 동일 문장으로 정상 응답과 gcloud 없는 PATH를 비
 Rust 워커의 present는 continuous 입력에만 쓰며 기존 start의 출력 형식을 변경하지 않는다. 마이크 사용 전과 사용 중 logind 활성 세션을 확인한다. 받아쓰기 우선권은 별도 런타임 파일의 자문 잠금으로 알리고 실제 마이크는 기존 배타 잠금을 유지한다. yielded 후 새 epoch로 열고 과거 전사 결과는 폐기한다. 일반 승인 요청은 자동으로 실행하지 않는다.
 
 STT_NO_USAGE=1 환경에서 cargo test --locked --release --bin nirm 및 cargo test --locked --release --test pcm -- --ignored --test-threads=1로 제어 명령, 두 가상 입력 경로, 대기 요청별 결과 보존과 우선권 반환을 확인한다. 실제 계정과 개인 화면을 검증 입력으로 사용하지 않는다.
+
+### 작업 복구와 하단 상태 표시
+
+일반 질문은 jobs에 queued로 넣은 뒤 대화별 맨 앞 요청만 running으로 변경하고 커밋을 확인한 뒤 전달한다. 답변은 items 저장과 unread 변경을 한 트랜잭션에서 처리한다. 재시작 시 running은 완료 미확인으로 바꾸고 대기 요청은 사용자의 재개 전까지 보류한다. 읽음 처리는 작업 ID 단위로 한다. 공개 활동 분류와 횟수만 진행 정보로 남긴다. 프로세스, 승인 채널, 화면, 녹음은 복원하지 않는다.
+
+전체 AI 패널은 자유 발화를 받으며 낭독 중에는 호출어나 제어 명령을 쓴다. present 요청의 live 옵션으로 임시 인식 결과를 표시할 수 있다. 임시 결과는 전송하지 않는다. 닫힌 상태의 작은 표시는 음성 세션을 열지 않는다.
+
+- QT_QPA_PLATFORM=offscreen python tests/test_archive.py 로 임시 DB에서 프로세스 강제 종료, 요청 순서, 중복 전달 금지, 읽음, 삭제를 검증한다.
+- STT_NO_USAGE=1 cargo test --locked --release --bin nirm 과 STT_NO_USAGE=1 cargo test --locked --release --test pcm -- --ignored --test-threads=1 로 대화 복원, 제어 명령, 합성 입력의 우선권과 세션 전환을 검증한다.
+- 격리된 가상 Wayland에서 NIRM_DEMO_ACTIVITY=1 target/debug/nirm --demo-ask 로 합성 작업과 배지를 확인한다.
