@@ -12,6 +12,9 @@ use std::{
 
 pub(super) trait Agent: Send + 'static {
     fn prepare(&mut self, _sink: &Sink) {}
+    fn renew(&mut self, sink: &Sink) {
+        self.prepare(sink);
+    }
     fn name(&self) -> &'static str;
     fn ask(&mut self, question: &str, sink: &Sink) -> Result<String>;
 }
@@ -66,9 +69,13 @@ impl Sink {
     }
 }
 
+enum Request {
+    Renew,
+    Ask(String, Option<String>),
+}
 pub(super) struct Session {
     pub name: &'static str,
-    requests: mpsc::Sender<(String, Option<String>)>,
+    requests: mpsc::Sender<Request>,
     pub steer: mpsc::Sender<(String, String)>,
     closed: Arc<AtomicBool>,
 }
@@ -81,7 +88,7 @@ impl Drop for Session {
 
 impl Session {
     pub fn open(mut agent: impl Agent) -> (Self, async_channel::Receiver<Update>) {
-        let (requests, rx) = mpsc::channel::<(String, Option<String>)>();
+        let (requests, rx) = mpsc::channel::<Request>();
         let (tx, updates) = async_channel::bounded(32);
         let (steer, steering) = mpsc::channel();
         let session = Self {
@@ -98,11 +105,15 @@ impl Session {
         };
         thread::spawn(move || {
             agent.prepare(&sink);
-            for (question, image) in rx {
-                sink.image = image;
+            for request in rx {
                 if sink.check().is_err() {
                     break;
                 }
+                let Request::Ask(question, image) = request else {
+                    agent.renew(&sink);
+                    continue;
+                };
+                sink.image = image;
                 let Ok(text) = agent.ask(&question, &sink) else {
                     let _ = sink.tx.send_blocking(Update::Failed);
                     super::wake();
@@ -117,11 +128,16 @@ impl Session {
         });
         (session, updates)
     }
+    pub fn renew(&self) -> bool {
+        self.requests.send(Request::Renew).is_ok()
+    }
     pub fn send(&self, question: String) -> bool {
-        self.requests.send((question, None)).is_ok()
+        self.requests.send(Request::Ask(question, None)).is_ok()
     }
     pub fn frame(&self, question: String, image: String) -> bool {
-        self.requests.send((question, Some(image))).is_ok()
+        self.requests
+            .send(Request::Ask(question, Some(image)))
+            .is_ok()
     }
 }
 

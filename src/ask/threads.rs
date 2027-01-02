@@ -65,12 +65,11 @@ pub(super) fn preview(text: &str) {
             return;
         }
         let c = h.current();
-        if c.model != Engine::Codex || !c.pending.is_empty() {
-            return;
-        }
-        if text.trim_start().starts_with("화면 안내 시작") {
+        let text = text.trim_start();
+        if c.model == Engine::Codex && c.pending.is_empty() && text.starts_with("화면 안내 시작")
+        {
             warm(true);
-        } else if c.session.is_none() || c.viewing {
+        } else if c.needs_voice_standby(text) {
             warm(false);
         }
     });
@@ -82,7 +81,7 @@ pub fn prepare_question() {
             return;
         }
         let c = h.current();
-        if c.model == Engine::Codex && (c.session.is_none() || c.viewing) {
+        if c.needs_voice_standby("") {
             warm(false);
         }
     });
@@ -230,9 +229,6 @@ impl Chat {
             self.session = None;
             self.viewing = false;
         }
-        if self.pending.is_empty() {
-            self.release_idle();
-        }
         if self.pending.len() >= 16 {
             return false;
         }
@@ -307,7 +303,14 @@ impl Chat {
     }
     fn dispatch(&mut self, q: &str) -> bool {
         super::speech::prepare();
+        // Take the old session out before constructing the bounded history.
+        let reusable = self
+            .take_idle()
+            .filter(|(s, _)| self.model == Engine::Codex && s.renew());
         let prompt = self.prompt(q);
+        if let Some(connection) = reusable {
+            self.session = Some(connection);
+        }
         let (session, _) = self.session.get_or_insert_with(|| match self.model {
             Engine::Codex => acquire(false),
             Engine::Claude => Session::open(Claude),
@@ -329,16 +332,36 @@ impl Chat {
         }
         self.revert_model();
     }
-    fn release_idle(&mut self) {
-        if self.pending.is_empty()
+    fn rotating(&self) -> bool {
+        self.pending.is_empty()
             && self.usage.is_some_and(|(used, limit)| {
                 limit > 0 && used.saturating_mul(10) >= limit.saturating_mul(7)
             })
-        {
-            self.spoken = false;
-            self.session = None;
-            self.usage = None;
+    }
+    // Predict only whether dispatch will need a fresh connection. The final
+    // transcript still owns routing, cancellation and all conversation data.
+    fn needs_voice_standby(&self, text: &str) -> bool {
+        if self.model != Engine::Codex {
+            return false;
         }
+        if text == "새 대화로" || new_chat_body(text).is_some() {
+            return Engine::configured() == Engine::Codex;
+        }
+        if !self.pending.is_empty() {
+            return self.pending.len() == 1
+                && self.waiting.is_none()
+                && self.revert.is_none()
+                && correction(text);
+        }
+        self.session.is_none() || self.viewing
+    }
+    fn take_idle(&mut self) -> Option<Connection> {
+        if !self.rotating() {
+            return None;
+        }
+        self.spoken = false;
+        self.usage = None;
+        self.session.take()
     }
 }
 impl Hub {
@@ -409,7 +432,7 @@ impl Hub {
             super::speech::cancel();
         }
         if let Some(old) = self.chats.iter_mut().find(|c| c.id == self.active) {
-            old.release_idle();
+            drop(old.take_idle());
         }
         self.active = id;
         self.picker = None;
@@ -698,12 +721,7 @@ impl Hub {
             }
             _ => {}
         }
-        if let Some(rest) = q
-            .strip_prefix("새 대화로,")
-            .or_else(|| q.strip_prefix("새 대화로 "))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(rest) = new_chat_body(q).filter(|s| !s.is_empty()) {
             self.switch(String::new());
             return Route::Send(rest.into());
         }
@@ -788,6 +806,11 @@ impl Hub {
         }
         Route::Pass
     }
+}
+fn new_chat_body(q: &str) -> Option<&str> {
+    q.strip_prefix("새 대화로,")
+        .or_else(|| q.strip_prefix("새 대화로 "))
+        .map(str::trim)
 }
 fn correction(q: &str) -> bool {
     ["정정할게", "정정할게요", "정정해 줘", "아니", "아니요"]
@@ -1146,6 +1169,62 @@ mod tests {
         HUB.with_borrow_mut(|h| assert!(h.current().prompt("다음").contains("첫 결과")));
         reset();
     }
+    #[test]
+    fn standby_prediction_keeps_the_live_session_and_pending_turn() {
+        let mut c = Chat {
+            model: Engine::Codex,
+            session: Some(Session::open(Echo)),
+            ..Default::default()
+        };
+        for q in ["", "그럼 40분 더하면?", "새 대화로봇", "‘새 대화로, 예시’"]
+        {
+            assert!(!c.needs_voice_standby(q));
+        }
+        for q in ["새 대화로", "새 대화로, 질문", "새 대화로 질문"] {
+            assert_eq!(
+                c.needs_voice_standby(q),
+                Engine::configured() == Engine::Codex
+            );
+        }
+        c.usage = Some((70, 100));
+        assert!(c.rotating() && !c.needs_voice_standby(""));
+        c.pending.push_back("전송".into());
+        assert!(!c.needs_voice_standby(""));
+        assert!(c.needs_voice_standby("정정할게요, 취소"));
+        c.waiting = Some((1, "승인".into(), mpsc::channel().0, Instant::now()));
+        assert!(!c.needs_voice_standby("정정할게요, 취소"));
+        assert!(c.session.is_some() && c.waiting.is_some());
+        assert_eq!(c.pending.len(), 1);
+    }
+    #[test]
+    fn rotation_restores_context_once_and_preserves_request_order() {
+        struct Generation(usize);
+        impl super::super::agent::Agent for Generation {
+            fn name(&self) -> &'static str {
+                "test"
+            }
+            fn renew(&mut self, _: &super::super::agent::Sink) {
+                self.0 += 1;
+            }
+            fn ask(&mut self, q: &str, _: &super::super::agent::Sink) -> anyhow::Result<String> {
+                Ok(format!("{} {q}", self.0))
+            }
+        }
+        let mut c = Chat {
+            session: Some(Session::open(Generation(0))),
+            model: Engine::Codex,
+            usage: Some((70, 100)),
+            ..Default::default()
+        };
+        c.remember("앞 질문".into(), "앞 답".into());
+        assert!(c.dispatch("다음"));
+        assert!(c.usage.is_none());
+        assert!(c.dispatch("이어서"));
+        let rx = &c.session.as_ref().unwrap().1;
+        assert!(matches!(rx.recv_blocking(), Ok(Update::Answer(s))
+            if s.starts_with("1 ") && s.contains("앞 답") && s.ends_with("다음")));
+        assert!(matches!(rx.recv_blocking(), Ok(Update::Answer(s)) if s == "1 이어서"));
+    }
     struct Echo;
     #[test]
     fn corrections_dont_execute_quoted_commands_or_replace_approvals() {
@@ -1275,10 +1354,10 @@ mod tests {
                 assert_eq!(c.context.len(), 3);
                 assert_eq!(c.answer, format!("답 {name}2"));
                 c.usage = Some((69, 100));
-                c.release_idle();
+                drop(c.take_idle());
                 assert!(c.session.is_some());
                 c.usage = Some((70, 100));
-                c.release_idle();
+                drop(c.take_idle());
                 assert!(c.session.is_none());
                 assert!(c.prompt("이어줘").contains(&format!("답 {name}0")));
             }
