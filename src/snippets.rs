@@ -166,3 +166,43 @@ mod tests {
         }
     }
 }
+
+// A listener advertises one exact phrase. Never transmit arbitrary dictation.
+pub fn signal(raw: &str) -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .is_some_and(|root| signal_in(&std::path::Path::new(&root).join("nirm-actions"), raw))
+}
+
+fn signal_in(dir: &std::path::Path, raw: &str) -> bool {
+    use std::os::unix::net::UnixDatagram;
+    let name = key(raw);
+    if !(2..=60).contains(&name.len())
+        || !name.chars().all(|c| c.is_alphanumeric() || c == ' ')
+        || text::warning(raw)
+    {
+        return false;
+    }
+    UnixDatagram::unbound()
+        .and_then(|socket| {
+            socket.set_nonblocking(true)?;
+            socket.send_to(b"1", dir.join(name))
+        })
+        .is_ok()
+}
+
+#[test]
+fn exact_local_phrase() {
+    use std::os::unix::net::UnixDatagram;
+    let dir = std::env::temp_dir().join(format!("nirm-action-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("요약해");
+    let listener = UnixDatagram::bind(&path).unwrap();
+    assert!(!signal_in(&dir, "이걸 요약해"));
+    assert!(!signal_in(&dir, "../요약해"));
+    assert!(signal_in(&dir, "요약해!"));
+    let mut data = [0; 16];
+    assert_eq!(listener.recv(&mut data).unwrap(), 1);
+    assert_eq!(data[0], b'1');
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

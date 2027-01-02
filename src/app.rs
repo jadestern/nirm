@@ -377,6 +377,16 @@ impl Voice {
             }
             return;
         }
+        if !missing && !t.blocked && t.mode == Mode::Push && !t.formatting.raw {
+            let raw = t.lines.join(" ");
+            if t.snippets.expand(&raw).is_none()
+                && desktop::focus(&self.bus) == t.context
+                && crate::snippets::signal(&raw)
+            {
+                self.idle(cx);
+                return;
+            }
+        }
         if !missing
             && let Some(result) = t.commit_press(|ctx, text| desktop::commit(&self.bus, ctx, text))
         {
