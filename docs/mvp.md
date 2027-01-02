@@ -164,6 +164,8 @@ P95는 오름차순에서 95% 순위를 올림해 선택했다. 측정값은 이
 
 ## 음성 단축 문구 검증
 
+- active_shortcut_hints_and_spacing 테스트로 실행 중인 수신기만 포함하고 고정 본문을 제외하는지, 공백 차이와 중복 후보를 구별하는지 확인한다. shortcut_terms_preserve_existing_weights_and_limits 테스트로 개인 용어 가중치와 전송량 제한을 확인한다.
+
 - `cargo test --locked --release snippets`에서 중복과 제어 문자, 파일 충돌, 삭제, 잘못된 파일, 끝 문장부호와 대소문자, 부분 일치 거부, 비재귀 확장과 본문 보존을 검증한다. 검증용 문구는 임시 디렉터리만 사용한다.
 - `scripts/build-fcitx5 && scripts/test-fcitx5`에서 GTK Entry와 QLineEdit의 줄바꿈 거절과 QTextEdit의 여러 줄 전달을 확인한다. Fcitx5는 Multiline 표시가 있고 Terminal 표시가 없는 입력칸에서만 LF를 전달한다. CR과 탭은 계속 거절한다. 실제 Enter 키는 보내지 않는다. 기본 사용자 애드온은 [설치 절차](../README.md)에 따라 교체 후 재시작한다.
 - 격리한 Xvfb·Wayland 세션에서 임시 사전과 모의 오른쪽 Ctrl, 합성 음성, 실제 CPU 모델을 사용했다. GPUI 메뉴에서 예시 저장과 새 호출어 등록, 삭제 재확인을 확인했다. 키를 뗄 때 QTextEdit에만 여러 줄을 한 번 전달했다. QLineEdit에서는 여러 줄을 거절했다.

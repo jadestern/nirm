@@ -101,6 +101,25 @@ fn decoder(mut engine: Engine, jobs: Jobs, tx: mpsc::Sender<V>) -> Result<()> {
     }
 }
 
+fn merge_shortcuts(terms: &mut BTreeMap<String, f32>, hints: Vec<String>) {
+    let mut remaining =
+        60000usize.saturating_sub(serde_json::to_vec(&terms).map_or(60000, |v| v.len()));
+    for name in hints.into_iter().take(crate::snippets::MAX_HINTS) {
+        if name.trim().is_empty()
+            || name.chars().count() > 64
+            || name.chars().any(char::is_control)
+            || terms.contains_key(&name)
+        {
+            continue;
+        }
+        let cost = serde_json::to_string(&name).map_or(usize::MAX, |s| s.len() + 5);
+        if cost <= remaining {
+            terms.insert(name, 2.);
+            remaining -= cost;
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Request {
@@ -110,6 +129,7 @@ struct Request {
     source: String,
     silence: Option<usize>,
     hints: Vec<String>,
+    shortcut_hints: Vec<String>,
     glossary: bool,
     wait_for_silence: bool,
     live: bool,
@@ -281,6 +301,9 @@ impl Worker {
             }
         }
         terms.extend(r.hints.into_iter().map(|s| (s, 2.)));
+        if self.private {
+            merge_shortcuts(&mut terms, r.shortcut_hints);
+        }
         if serde_json::to_vec(&terms)?.len() > 60000 {
             return self.stop("oversize");
         }
@@ -674,4 +697,19 @@ pub fn run(private: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn shortcut_terms_preserve_existing_weights_and_limits() {
+    let mut terms = BTreeMap::from([("기존".to_owned(), 4.)]);
+    merge_shortcuts(
+        &mut terms,
+        vec!["기존".into(), "구문 분석".into(), "a".repeat(65), "".into()],
+    );
+    assert_eq!(terms.len(), 2);
+    assert_eq!(terms["기존"], 4.);
+    assert_eq!(terms["구문 분석"], 2.);
+    let mut full = BTreeMap::from([("x".repeat(59990), 1.)]);
+    merge_shortcuts(&mut full, vec!["추가".into()]);
+    assert_eq!(full.len(), 1);
 }

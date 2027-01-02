@@ -167,6 +167,78 @@ mod tests {
     }
 }
 
+// External listeners advertise their lifetime through private datagram sockets.
+// Connect without writing: collecting hints must never invoke a shortcut.
+fn listeners(dir: &std::path::Path) -> Vec<String> {
+    use std::os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        net::UnixDatagram,
+    };
+    let Ok(meta) = dir.symlink_metadata() else {
+        return vec![];
+    };
+    let uid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return vec![];
+    }
+    let mut names = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !valid_name(&name) || !entry.file_type().is_ok_and(|t| t.is_socket()) {
+            continue;
+        }
+        if UnixDatagram::unbound()
+            .and_then(|s| s.connect(entry.path()))
+            .is_ok()
+        {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names
+}
+
+fn valid_name(name: &str) -> bool {
+    (2..=60).contains(&name.len()) && name.chars().all(|c| c.is_alphanumeric() || c == ' ')
+}
+pub const MAX_HINTS: usize = 192;
+pub fn hints(book: Option<&Book>, external: bool) -> Vec<String> {
+    let names = if external {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(|root| listeners(&std::path::Path::new(&root).join("nirm-actions")))
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    combine_hints(book, &names)
+}
+fn combine_hints(book: Option<&Book>, names: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let fixed = book
+        .into_iter()
+        .flat_map(|b| b.entries.iter().map(|s| s.trigger.as_str()));
+    let external = names
+        .iter()
+        .filter_map(|name| match name.strip_prefix("패널 ") {
+            Some(phrase) => Some(phrase),
+            None if book.is_some() => Some(name.as_str()),
+            _ => None,
+        });
+    fixed
+        .chain(external)
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| {
+            !t.is_empty()
+                && t.chars().count() <= 64
+                && !t.chars().any(unsafe_char)
+                && seen.insert(key(t))
+        })
+        .take(MAX_HINTS)
+        .collect()
+}
+
 // A listener advertises one exact phrase. Never transmit arbitrary dictation.
 pub fn signal(raw: &str) -> bool {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -179,18 +251,32 @@ fn signal_in(dir: &std::path::Path, raw: &str) -> bool {
 fn send_in(dir: &std::path::Path, raw: &str, source: &[u8]) -> bool {
     use std::os::unix::net::UnixDatagram;
     let name = key(raw);
-    if !(2..=60).contains(&name.len())
-        || !name.chars().all(|c| c.is_alphanumeric() || c == ' ')
-        || text::warning(raw)
-    {
+    if !valid_name(&name) || text::warning(raw) {
         return false;
     }
-    UnixDatagram::unbound()
-        .and_then(|socket| {
-            socket.set_nonblocking(true)?;
-            socket.send_to(source, dir.join(name))
-        })
-        .is_ok()
+    let Ok(socket) = UnixDatagram::unbound() else {
+        return false;
+    };
+    if socket.set_nonblocking(true).is_err() {
+        return false;
+    }
+    // Exact registered names win. Ignore ASR spacing only for an unambiguous match.
+    match socket.send_to(source, dir.join(&name)) {
+        Ok(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    let panel = name.starts_with("패널 ");
+    let compact = name.replace(' ', "");
+    let mut candidates = listeners(dir)
+        .into_iter()
+        .filter(|n| n.starts_with("패널 ") == panel && key(n).replace(' ', "") == compact);
+    if let Some(found) = candidates.next()
+        && candidates.next().is_none()
+    {
+        return socket.send_to(source, dir.join(found)).is_ok();
+    }
+    false
 }
 
 #[test]
@@ -342,4 +428,50 @@ fn short_phrase_reaches_direct_and_panel_listeners() {
         std::fs::remove_file(dir.join(phrase)).unwrap();
     }
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn active_shortcut_hints_and_spacing() {
+    use std::os::unix::{fs::DirBuilderExt, net::UnixDatagram};
+    let dir = std::env::temp_dir().join(format!("nirm-hints-{}", std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let bind = |name: &str| UnixDatagram::bind(dir.join(name)).unwrap();
+    let direct = bind("구문 분석");
+    let panel = bind("패널 구문 분석");
+    let other = bind("패널 문장 교정");
+    let only = bind("공통 호출");
+    drop(bind("삭제된 문구"));
+    std::fs::write(dir.join("일반 파일"), "").unwrap();
+    let book = Book {
+        entries: vec![Snippet {
+            trigger: "양식 넣기".into(),
+            body: "private expansion".into(),
+        }],
+        ..Default::default()
+    };
+    let names = listeners(&dir);
+    assert_eq!(combine_hints(None, &names), ["구문 분석", "문장 교정"]);
+    assert_eq!(
+        combine_hints(Some(&book), &names),
+        ["양식 넣기", "공통 호출", "구문 분석", "문장 교정"]
+    );
+    for socket in [&direct, &panel, &other, &only] {
+        socket.set_nonblocking(true).unwrap();
+        assert!(socket.recv(&mut [0; 2]).is_err());
+    }
+    assert!(signal_in(&dir, "구문분석."));
+    assert_eq!(direct.recv(&mut [0; 2]).unwrap(), 1);
+    assert!(send_in(
+        &dir,
+        &panel_key("선택한 텍스트를 구문 분석").unwrap(),
+        b"S"
+    ));
+    let mut buf = [0; 2];
+    assert_eq!(panel.recv(&mut buf).unwrap(), 1);
+    assert_eq!(buf[0], b'S');
+    let collision = bind("구 문분석");
+    assert!(!signal_in(&dir, "구문분석"));
+    drop((direct, panel, collision, other, only));
+    assert!(listeners(&dir).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }

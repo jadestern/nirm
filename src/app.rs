@@ -172,7 +172,7 @@ impl Voice {
             writeln!(
                 self.stdin,
                 "{}",
-                json!({"op":"present","live":true,"epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지"]})
+                json!({"op":"present","shortcut_hints":crate::snippets::hints(None,true),"live":true,"epoch":self.serial,"mode":"continuous","source":"mic","hints":["잠깐 듣지 마","정지","반복","닫기","추가 질문","진행 상황","방향 변경","작업 내역 보여줘","이전 답변","다음 페이지","이전 페이지"]})
             )?;
             self.presenting = true;
             self.sync();
@@ -217,11 +217,16 @@ impl Voice {
                 Default::default()
             });
         }
+        let shortcut_hints = if !t.formatting.raw && matches!(mode, Mode::Push | Mode::Live) {
+            crate::snippets::hints(Some(&t.snippets), mode == Mode::Push)
+        } else {
+            vec![]
+        };
         self.transcript = Some(t);
         writeln!(
             self.stdin,
             "{}",
-            json!({"op":"start","epoch":self.serial,"source":"mic","mode":"continuous","draft":mode!=Mode::Quick,"live":matches!(mode,Mode::Live|Mode::Push),"silence":if self.menu.fast{7}else{23},"glossary":self.menu.boost})
+            json!({"op":"start","shortcut_hints":shortcut_hints,"epoch":self.serial,"source":"mic","mode":"continuous","draft":mode!=Mode::Quick,"live":matches!(mode,Mode::Live|Mode::Push),"silence":if self.menu.fast{7}else{23},"glossary":self.menu.boost})
         )?;
         Ok(())
     }
