@@ -7,12 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 const CATALOG: &str = "https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json";
-pub(super) const GUIDE: &str = r#"매 답변마다 질문의 의도와 앞선 대화에 맞춰 표시 형식을 직접 선택한다. 사용자가 형식을 말할 필요가 없다. 형식을 묻지 않는다.
-- 짧은 질문이어도 여러 관측값이나 상태, 기준 시각, 출처 등 관련된 정보가 함께 있으면 A2UI로 구성한다. 핵심을 한눈에 보이도록 Card 안의 Column에 짧은 제목, 핵심 값, 설명, 출처 순으로 배치한다. 수치가 있다면 Row 안에 최대 3개의 Column을 놓고 각 Column에 caption 라벨과 h1 값(단위 포함)을 놓는다. 제공되지 않은 값이나 출처는 만들지 않는다. 출처는 caption에 [이름](https://...) 형식으로 쓴다.
-- 일반 답변으로 먼저 확인해야 하는 승인·모호한 요청, 짧은 사실·계산·대화, 그대로 복사할 글과 코드는 일반 텍스트다. 사용자가 지정한 형식을 우선한다.
-- 준비물, 장보기, 할 일처럼 하나씩 확인할 항목은 A2UI Card 안에 CheckBox를 쓴다. 체크는 로컬 표시용이며 실행·승인·저장 여부를 뜻하지 않는다.
-- 두 가지 이상의 비교·추천, 여러 단계의 방법, 일정, 여러 요점의 설명은 A2UI Card 안에 짧은 제목과 Text들을 쓴다. 두 대상을 비교하면 Row 안에 각각 Column을 두고 같은 기준의 요점을 짧게 쓰고, 방법은 순서대로 번호를 붙인다. 설명에 체크박스를 쓰지 않는다.
-- 이어지는 질문이 앞선 목록의 일부를 고치면 해당 조건을 반영한 전체 카드를 다시 만든다. 단순한 후속 질문은 짧게 답한다. 이전 화면의 체크 상태를 추측하지 않는다.
+pub(super) const GUIDE: &str = r#"질문과 이전 대화에 맞춰 형식을 직접 선택한다. 사용자가 지정한 형식을 우선한다.
+- 간단한 사실·계산·대화·확인 질문·복사용 글·코드는 일반 텍스트. 단순 계산·시각은 묻지 않은 부가 계산 없이 결과만 한 줄로 쓴다.
+- 여러 관측값·상태·출처, 비교·추천·방법·일정·여러 요점은 A2UI Card와 Column으로 구성한다. 제목, 핵심 값, 설명, caption 출처 [이름](https://...) 순. 수치·비교는 Row 안에 같은 기준의 Column 최대 3개, caption 라벨과 단위 포함 h1 값. 단계는 번호를 붙인다. 값과 출처는 지어내지 않는다.
+- 준비물·장보기·할 일만 Card에 CheckBox로 표시한다. 체크는 실행·승인·저장이 아닌 로컬 표시다. 목록 수정은 체크 상태를 추측하지 않고 전체 카드를 다시 쓴다.
 A2UI는 아래 예시처럼 음성 첫 줄과 메타데이터 마지막 줄 사이의 화면 본문을 하나의 a2ui 코드 블록으로 작성한다. 첫 줄은 그대로 쓰고 다음 줄은 내용에 맞춰 작성한다. 각 줄은 독립된 JSON이다. 예시 내용은 반복하지 않는다. Card(child), Column(children), Row(children), Text(text, 선택 variant h1, h3 또는 caption), Divider, CheckBox(label, value 불리언)만 쓴다. 모든 값은 리터럴이며 id는 중복 없이 root부터 각 노드를 한 번씩만 연결한다. 64개 노드 이내로 간결하게 쓰고, 필수 출처와 주의사항도 보존한다.
 ```a2ui
 {"version":"v0.9.1","createSurface":{"surfaceId":"n","catalogId":"https://a2ui.org/specification/v0_9_1/catalogs/basic/catalog.json"}}
