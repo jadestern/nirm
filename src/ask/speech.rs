@@ -148,8 +148,8 @@ pub fn prepare() {
         thread::spawn(stream::warm);
     }
 }
-fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
-    if (local_only() || (cloud && cloud_available())) && stream::play(s, epoch) {
+fn play(s: &str, epoch: u64, cloud: bool, reader: bool) -> Option<()> {
+    if !reader && (local_only() || (cloud && cloud_available())) && stream::play(s, epoch) {
         return Some(());
     }
     if EPOCH.load(Ordering::Acquire) != epoch {
@@ -163,7 +163,21 @@ fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
     let voice = std::env::var("NIRM_VOICE").unwrap_or_else(|_| "Yerin".into());
     let job = json!({"items":[{"voice":voice,"text":s,"wav":wav}]});
     std::fs::write(&path, job.to_string()).ok()?;
-    let produced = run(cmd.stdin(Stdio::null()).arg(&path), epoch);
+    let bilingual = reader
+        && run(
+            Command::new(
+                std::env::var_os("NIRM_READER_PYTHON")
+                    .unwrap_or_else(|| "../paper-read/.venv-tts/bin/python".into()),
+            )
+            .args(["-I", "-c", include_str!("reader_voice.py")])
+            .arg(&path)
+            .stdin(Stdio::null()),
+            epoch,
+        );
+    if EPOCH.load(Ordering::Acquire) != epoch {
+        return None;
+    }
+    let produced = bilingual || run(cmd.stdin(Stdio::null()).arg(&path), epoch);
     if !produced {
         return None;
     }
@@ -192,6 +206,12 @@ fn play(s: &str, epoch: u64, cloud: bool) -> Option<()> {
     .then_some(())
 }
 pub fn speak(s: String, cloud: bool) {
+    queue(s, cloud, false);
+}
+pub fn read_tutor(s: String) {
+    queue(s, false, true);
+}
+fn queue(s: String, cloud: bool, reader: bool) {
     if s.trim().is_empty()
         || MUTED.load(Ordering::Acquire)
         || std::env::var_os("NIRM_NO_TTS").is_some()
@@ -201,7 +221,7 @@ pub fn speak(s: String, cloud: bool) {
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     BUSY.store(epoch, Ordering::Release);
     thread::spawn(move || {
-        let _ = play(&s, epoch, cloud);
+        let _ = play(&s, epoch, cloud, reader);
         let _ = BUSY.compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Relaxed);
         super::wake();
     });

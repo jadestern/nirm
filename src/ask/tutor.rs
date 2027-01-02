@@ -424,7 +424,7 @@ impl Reader {
                 let _ = weak.update(cx, |p, _| {
                     if !p.closing() && p.reader.as_ref().is_some_and(|r| r.changed == stamp) {
                         p.voice.narration = line.clone();
-                        speech::speak(line, false);
+                        speech::read_tutor(line);
                     }
                 });
             });
