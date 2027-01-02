@@ -189,6 +189,69 @@ fn list<'a>(data: &'a Value, k: &str) -> &'a [Value] {
     data[k].as_array().map_or(&[], Vec::as_slice)
 }
 
+// Dark counterparts of the role badges in the reading template.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Role {
+    Subject,
+    Verb,
+    Object,
+    Modifier,
+    Apposition,
+    Head,
+    Other,
+}
+impl Role {
+    fn parse(label: &str) -> Self {
+        let compact = label
+            .split(['(', '（'])
+            .next()
+            .unwrap_or_default()
+            .replace(' ', "");
+        let name = compact.as_str();
+        if name.contains("동격") {
+            Self::Apposition
+        } else if name.contains("중심명사") || name.contains("핵명사") || name.contains("선행사")
+        {
+            Self::Head
+        } else if name.contains("목적어")
+            || name.contains("보어")
+            || name.contains("동사원형")
+            || name.contains("원형부정사")
+            || matches!(name, "O" | "C" | "OC" | "IO" | "DO")
+        {
+            Self::Object
+        } else if name.contains("부사") || name.contains("수식") || matches!(name, "A" | "M") {
+            Self::Modifier
+        } else if name.contains("주어") || name.contains("관계사") || name == "S" {
+            Self::Subject
+        } else if name.contains("서술") || name.contains("동사") || name == "V" {
+            Self::Verb
+        } else {
+            Self::Other
+        }
+    }
+    fn colors(self) -> (u32, u32) {
+        match self {
+            Self::Subject => (0x223449, 0xa6cfff),
+            Self::Verb => (0x492a31, 0xffb5b9),
+            Self::Object => (0x332b50, 0xc9bbff),
+            Self::Apposition => (0x40294b, 0xe1b7ff),
+            Self::Modifier => (0x203b32, 0x95e3bd),
+            Self::Head => (0x49381f, 0xffd78e),
+            Self::Other => (ink::EDGE, ink::TEXT),
+        }
+    }
+    fn badge(self, label: String) -> Div {
+        let (bg, fg) = self.colors();
+        div()
+            .rounded(px(5.))
+            .px_2()
+            .type_style(ink::LABEL)
+            .bg(rgb(bg))
+            .text_color(rgb(fg))
+            .child(label)
+    }
+}
 fn button(
     id: impl Into<ElementId>,
     label: String,
@@ -494,49 +557,94 @@ impl Reader {
         }
         for c in list(m, "rows") {
             let i = c["index"].as_u64().unwrap_or_default() as usize;
+            let label = string(c, "role");
+            let role = Role::parse(&label);
+            let (tint, accent) = role.colors();
+            let active = c["active"] == true;
             let mut part = div()
                 .id(("part", i))
                 .rounded(px(7.))
                 .py_1()
                 .px_2()
-                .bg(rgb(if c["active"] == true {
+                .border_1()
+                .border_color(rgb(if active {
+                    MINT
+                } else if role == Role::Verb {
+                    0x824950
+                } else {
+                    tint
+                }))
+                .bg(rgb(if active {
                     0x24463c
+                } else if role == Role::Verb {
+                    0x2a1f23
                 } else {
                     ink::ACTION
                 }))
-                .child(string(c, "text"));
+                .child(
+                    div()
+                        .text_color(rgb(accent))
+                        .when(role == Role::Verb, |d| {
+                            d.font_weight(FontWeight::EXTRA_BOLD)
+                        })
+                        .child(string(c, "text")),
+                );
             if step == 1 {
                 part = part
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(ink::EDGE)))
+                    .hover(move |s| s.border_color(rgb(if active { MINT } else { accent })))
                     .on_click(cx.listener(move |p, _, _, cx| {
                         p.reader_command(&format!("내부 구조 {}", i + 1), cx)
                     }))
                     .child(
-                        div()
-                            .type_style(ink::LABEL)
-                            .text_color(rgb(MINT))
-                            .child(format!(
-                                "{}   {}   {}",
-                                string(c, "role"),
-                                string(c, "link"),
+                        row()
+                            .mt_1()
+                            .child(role.badge(label))
+                            .child(
+                                div()
+                                    .type_style(ink::LABEL)
+                                    .text_color(rgb(ink::TEXT))
+                                    .child(string(c, "link")),
+                            )
+                            .child(div().text_color(rgb(accent)).child(
                                 if list(c, "detail").is_empty() {
                                     "＋"
                                 } else {
                                     "−"
-                                }
+                                },
                             )),
                     );
                 for v in list(c, "detail") {
+                    if let Some(note) = v.as_str() {
+                        if !note.is_empty() {
+                            part = part.child(
+                                div()
+                                    .type_style(ink::LABEL)
+                                    .text_color(rgb(MUTED))
+                                    .child(note.to_owned()),
+                            );
+                        }
+                        continue;
+                    }
+                    let tag = string(v, "role");
+                    let inner = Role::parse(&tag);
                     part = part.child(
-                        div()
+                        row()
+                            .mt_1()
                             .type_style(ink::LABEL)
-                            .text_color(rgb(MUTED))
-                            .child(v.as_str().unwrap_or_default().to_owned()),
+                            .child(inner.badge(tag))
+                            .child(
+                                div()
+                                    .text_color(rgb(inner.colors().1))
+                                    .child(string(v, "text")),
+                            )
+                            .child(string(v, "gloss"))
+                            .child(div().text_color(rgb(0xffd78e)).child(string(v, "omitted")))
+                            .child(div().text_color(rgb(MUTED)).child(string(v, "note"))),
                     );
                 }
             } else if step == 2 {
-                part = part.child(div().text_color(rgb(MINT)).child(string(c, "gloss")));
+                part = part.child(div().text_color(rgb(ink::TEXT)).child(string(c, "gloss")));
             }
             content = content.child(part);
         }
@@ -555,5 +663,23 @@ fn reader_triggers_are_explicit() {
     }
     for q in ["분석", "이거 분석하지 마", "구문 분석 말고 요약"] {
         assert!(!trigger(q));
+    }
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn template_colors() {
+    for (label, role) in [
+        ("주어(누가)", Role::Subject),
+        ("동격(주어 설명)", Role::Apposition),
+        ("동사(어쩐다)", Role::Verb),
+        ("부사어(무엇에 관해)", Role::Modifier),
+        ("관계사절 내 주어", Role::Subject),
+        ("동사원형", Role::Object),
+        ("set의 목적어", Role::Object),
+        ("서술부", Role::Verb),
+        ("중심 명사", Role::Head),
+    ] {
+        assert_eq!(Role::parse(label), role);
     }
 }
