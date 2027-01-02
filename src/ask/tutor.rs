@@ -497,7 +497,173 @@ impl Reader {
         if playing {
             win.request_animation_frame();
         }
+        if m["reading"] == true && count > 0 {
+            let mut header = row().child(
+                div()
+                    .type_style(ink::LABEL)
+                    .text_color(rgb(MUTED))
+                    .child(format!("영어 독해   {index} / {count}")),
+            );
+            if index > 1 {
+                header = header.child(button(
+                    "prev",
+                    "‹ 이전 문장".into(),
+                    "이전 문장".into(),
+                    false,
+                    cx,
+                ));
+            }
+            let selected = m["selected"].as_u64().map(|v| v as usize);
+            let mut sentence = row().items_start().gap_2().py_2();
+            for (i, token) in list(m, "tokens").iter().enumerate() {
+                let short = string(&m["words"][i], "short");
+                sentence = sentence.child(
+                    div()
+                        .id(("vocab", i))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .rounded(px(5.))
+                        .py_1()
+                        .when(selected == Some(i), |d| {
+                            d.bg(rgb(0x24463c)).text_color(rgb(MINT))
+                        })
+                        .hover(|s| s.bg(rgb(ink::EDGE)))
+                        .child(
+                            div()
+                                .type_style(ink::QUESTION)
+                                .child(token.as_str().unwrap_or_default().to_owned()),
+                        )
+                        .when(!short.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .type_style(ink::LABEL)
+                                    .text_color(rgb(MINT))
+                                    .child(short),
+                            )
+                        })
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.reader_command(&format!("단어 {}", i + 1), cx)
+                        })),
+                );
+            }
+            page = page.child(header).child(sentence);
+            if let Some(i) = selected {
+                let meaning = string(&m["words"][i], "meaning");
+                page = page.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .rounded(px(8.))
+                        .p_3()
+                        .bg(rgb(ink::ACTION))
+                        .child(
+                            div()
+                                .type_style(ink::TITLE)
+                                .text_color(rgb(MINT))
+                                .child(m["tokens"][i].as_str().unwrap_or_default().to_owned()),
+                        )
+                        .when(!meaning.is_empty(), |d| d.child(meaning)),
+                );
+            }
+            let mut actions = row().child(if playing {
+                button("stop", "■ 정지".into(), "정지".into(), false, cx)
+            } else {
+                button(
+                    "listen",
+                    "▶ 문장 듣기".into(),
+                    "문장 듣기".into(),
+                    false,
+                    cx,
+                )
+            });
+            if busy && m["mode"] != "vocabulary" {
+                actions = actions.child(button(
+                    "cancel",
+                    "분석 취소".into(),
+                    "분석 취소".into(),
+                    false,
+                    cx,
+                ));
+            } else {
+                actions = actions.child(button(
+                    "analyze",
+                    "구문 분석".into(),
+                    "구문 분석".into(),
+                    false,
+                    cx,
+                ));
+            }
+            if index < count {
+                actions = actions.child(button(
+                    "next",
+                    "다음 문장 ›".into(),
+                    "다음 문장".into(),
+                    true,
+                    cx,
+                ));
+            } else if m["finished"] != true {
+                actions = actions.child(button(
+                    "done",
+                    "학습 완료".into(),
+                    "학습 완료".into(),
+                    true,
+                    cx,
+                ));
+            }
+            if m["retry"] == true {
+                actions = actions.child(button(
+                    "retry",
+                    "다시 시도".into(),
+                    "다시 시도".into(),
+                    false,
+                    cx,
+                ));
+            }
+            page = page.child(actions);
+            let status = if busy && m["mode"] == "vocabulary" {
+                "단어 뜻을 불러오는 중".to_owned()
+            } else if busy {
+                format!("분석 중  {}초", self.since.elapsed().as_secs())
+            } else if m["finished"] == true {
+                "학습 완료".to_owned()
+            } else if !string(m, "status").is_empty() {
+                string(m, "status")
+            } else if selected.is_none() {
+                "단어를 누르면 발음과 뜻을 확인할 수 있어요.".to_owned()
+            } else {
+                String::new()
+            };
+            if speech::reader_failed() {
+                page = page.child(
+                    div()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(ink::WARNING))
+                        .child("낭독을 시작할 수 없어요. 음소거와 출력을 확인하세요."),
+                );
+            }
+            return page.when(!status.is_empty(), |d| {
+                d.child(
+                    div()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(MUTED))
+                        .child(status),
+                )
+            });
+        }
         let mut nav = row();
+        if count > 0 && !deep && m["reading"] == false {
+            nav = nav.child(button(
+                "sentence",
+                "문장 보기".into(),
+                "문장 보기".into(),
+                false,
+                cx,
+            ));
+        }
         if simple && deep {
             nav = nav
                 .child(button("back", "‹ 뒤로".into(), "뒤로".into(), false, cx))

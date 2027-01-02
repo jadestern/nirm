@@ -1332,6 +1332,12 @@ pub fn demo() {
  let task=Panel::open(cx);
  cx.spawn(async move|cx|{
  let h=task.await.unwrap();
+ if std::env::var_os("NIRM_DEMO_SENTENCE").is_some(){
+    h.update(cx,|p,_,cx|p.start_reader(b'S',cx)).unwrap();
+    async_io::Timer::after(Duration::from_secs(12)).await;
+    cx.update(|cx|cx.quit());
+    return
+ }
  if std::env::var_os("NIRM_DEMO_SELECTION").is_some(){
     h.update(cx,|p,_,cx|{p.probe(false,cx);p.update_text("선택한 텍스트를 창변식으로 분석해 줘. 장변식. 상변식.".into(),cx);}).unwrap();
     async_io::Timer::after(Duration::from_millis(2700)).await;

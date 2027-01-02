@@ -436,3 +436,5 @@ python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 �
 첫 문장 분석 중에는 원문을 일반 텍스트로 표시한다. 원문 듣기와 분석 취소를 제공하고 낭독 중에만 정지를 표시한다. 이때 미인식 발화로 일반 안내가 끼어들지 않아야 한다.
 
 `cargo test --locked --release routes_by_workload`로 짧은 질문, 복잡한 지시, 장문, 화면과 미등록 작업의 선택을 확인한다. `scripts/list-models`의 GOAT ID를 `commandcode --list-models`와 대조한다. 모델 선택은 turn/start마다 적용하며 완료 시 표준 오류에 작업 종류, 모델, 선택 등급, 경과 시간만 출력한다. 도구 작업은 모델을 바꿔 재실행하지 않는다.
+
+영어 독해 첫 화면은 영어 튜터의 test_sentence_first와 test_cancel_words_and_bad_count로 확인한다. 격리된 가상 Wayland와 임시 XDG_RUNTIME_DIR에서 합성 문장을 보내는 nirm-reader-v1.sock을 먼저 열고 NIRM_NO_TTS=1 NIRM_DEMO_SENTENCE=1 target/debug/nirm --demo-ask 를 사용한다. S 요청에 tokens, reading=true, words(각 단어의 short와 meaning), selected(선택한 단어의 0 기반 위치), index, count를 포함한 응답을 보낸다. 단어별 뜻 정렬, 선택 강조, 하단 문맥 뜻, 듣기·분석·다음 문장 버튼을 확인한다. 실제 독해 소켓에 데모를 연결하지 않는다.
