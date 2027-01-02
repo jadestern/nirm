@@ -445,4 +445,4 @@ reader_triggers_are_explicit와 reader_link_navigation으로 “해석” 호출
 
 reader_link_navigation에서 여러 번호와 쉼표, 부정·취소 문장을 구별한다. 영어 튜터 test_batch_feedback에서 일괄 저장, 복원, 중복과 잘못된 번호를 확인한다.
 
-test_long_branch에서 긴 가지의 전체 뜻과 부분별 뜻, 순서대로 읽기의 가림, 한눈에 보기 전환과 재방문을 확인한다. 격리된 데모에서 긴 부모 원문이 배지 아래에서 줄바꿈되는지 확인한다.
+test_long_branch에서 긴 가지의 상위 해석 가림과 하위 항목별 뜻, 순서대로 읽기의 가림, 한눈에 보기 전환과 재방문을 확인한다. 격리된 데모에서 긴 부모 원문이 배지 아래에서 줄바꿈되는지 확인한다.
