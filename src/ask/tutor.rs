@@ -12,6 +12,7 @@ use std::{
 pub(super) struct Reader {
     socket: Arc<UnixStream>,
     model: Value,
+    push_context: Option<String>,
     since: Instant,
     changed: Instant,
     command: String,
@@ -51,6 +52,18 @@ fn connect(source: u8) -> std::io::Result<UnixStream> {
     Ok(stream)
 }
 impl Panel {
+    pub(crate) fn bind_reader_input(&mut self, context: String) {
+        if let Some(reader) = self.reader.as_mut() {
+            reader.push_context = Some(context);
+        }
+    }
+
+    pub(crate) fn awaiting_interpretation(&self, context: &str) -> bool {
+        self.reader.as_ref().is_some_and(|r| {
+            r.model["practice"] == true && r.push_context.as_deref() == Some(context)
+        })
+    }
+
     pub fn start_reader(&mut self, source: u8, cx: &mut Context<Self>) {
         if self.closing() {
             return;
@@ -80,6 +93,7 @@ impl Panel {
         let now = Instant::now();
         self.reader = Some(Reader {
             socket: socket.clone(),
+            push_context: None,
             model: serde_json::json!({"busy":true}),
             since: now,
             changed: now,
@@ -183,20 +197,22 @@ impl Panel {
         if text.is_empty() || text.len() > 1536 || crate::text::warning(text) {
             return;
         }
-        if matches!(
-            text.trim_end_matches(['.', '!', '?'])
-                .replace(' ', "")
-                .as_str(),
-            "정지"
-                | "멈춰"
-                | "소리끄기"
-                | "다음"
-                | "다음문장"
-                | "이전문장"
-                | "뒤로"
-                | "처음으로"
-                | "학습완료"
-        ) || text.contains("들어가")
+        if reader.model["practice"] == true
+            || matches!(
+                text.trim_end_matches(['.', '!', '?'])
+                    .replace(' ', "")
+                    .as_str(),
+                "정지"
+                    | "멈춰"
+                    | "소리끄기"
+                    | "다음"
+                    | "다음문장"
+                    | "이전문장"
+                    | "뒤로"
+                    | "처음으로"
+                    | "학습완료"
+            )
+            || text.contains("들어가")
             || piece_number(text)
         {
             speech::cancel();
@@ -584,6 +600,15 @@ impl Reader {
                         }),
                 );
             }
+            if m["practice"] == true {
+                page = page.child(div().text_color(rgb(MINT)).child(string(m, "coach")));
+                page = page.child(
+                    div()
+                        .type_style(ink::LABEL)
+                        .text_color(rgb(MUTED))
+                        .child("말로 답하기  ·  “답 알려줘”  ·  “넘어가자”"),
+                );
+            }
             let mut actions = row().child(if playing {
                 button("stop", "■ 정지".into(), "정지".into(), false, cx)
             } else {
@@ -641,12 +666,14 @@ impl Reader {
             page = page.child(actions);
             let status = if busy && m["mode"] == "vocabulary" {
                 "단어 뜻을 불러오는 중".to_owned()
+            } else if busy && m["mode"] == "coach" {
+                "해석을 확인하고 있어요".to_owned()
             } else if busy {
                 format!("분석 중  {}초", self.since.elapsed().as_secs())
-            } else if m["finished"] == true {
-                "학습 완료".to_owned()
             } else if !string(m, "status").is_empty() {
                 string(m, "status")
+            } else if m["finished"] == true {
+                "학습 완료".to_owned()
             } else if selected.is_none() {
                 "“1번” 발음과 뜻  ·  “1번 3번 알아요” 뜻 숨기기".to_owned()
             } else {
@@ -1485,6 +1512,10 @@ fn reader_link_navigation() {
     assert_eq!(next_link(&[0, 2], Some(0)), Some(2));
     assert_eq!(next_link(&[0, 2], Some(2)), None);
     for command in [
+        "그냥 넘어가자",
+        "넘어가자",
+        "답 알려줘",
+        "그냥 답 알려줘",
         "1번",
         "2 번.",
         "일 번",

@@ -481,7 +481,11 @@ impl Voice {
                 if let Some(h) = self.panel
                     && h.read_with(cx, |p, _| p.reading_active() && !p.closing())
                         .unwrap_or(false)
-                    && crate::ask::reader_control(&raw)
+                    && (crate::ask::reader_control(&raw)
+                        || (!crate::ask::reader_trigger(&raw)
+                            && raw.chars().any(|c| ('가'..='힣').contains(&c))
+                            && h.read_with(cx, |p, _| p.awaiting_interpretation(&t.context))
+                                .unwrap_or(false)))
                 {
                     self.idle(cx);
                     let _ = h.update(cx, |p, w, cx| {
@@ -506,7 +510,8 @@ impl Voice {
                                     b'S'
                                 },
                                 cx,
-                            )
+                            );
+                            p.bind_reader_input(t.context.clone());
                         });
                     } else {
                         notify("니름 독해 패널을 열 수 없습니다.");

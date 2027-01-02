@@ -1428,6 +1428,10 @@ pub(crate) fn reader_control(raw: &str) -> bool {
                 .replace(' ', "")
                 .as_str(),
             "분석"
+                | "그냥넘어가자"
+                | "넘어가자"
+                | "답알려줘"
+                | "그냥답알려줘"
                 | "구문분석"
                 | "다음"
                 | "이전"

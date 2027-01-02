@@ -446,3 +446,7 @@ reader_triggers_are_explicit와 reader_link_navigation으로 “해석” 호출
 reader_link_navigation에서 여러 번호와 쉼표, 부정·취소 문장을 구별한다. 영어 튜터 test_batch_feedback에서 일괄 저장, 복원, 중복과 잘못된 번호를 확인한다.
 
 test_long_branch에서 긴 가지의 상위 해석 가림과 하위 항목별 뜻, 순서대로 읽기의 가림, 한눈에 보기 전환과 재방문을 확인한다. 격리된 데모에서 긴 부모 원문이 배지 아래에서 줄바꿈되는지 확인한다.
+
+### 직접 해석 연습 확인
+
+`STT_NO_USAGE=1 cargo test --release --locked --bin nirm`과 영어 튜터의 `python -m unittest test_native`를 실행한다. 합성 원문 "The man who helped me is a doctor. We left."로 연습할 때 “내가 도와준 남자는 의사야”에 정답 대신 질문이 나오는지, “모르겠어”에 단서가 구체화되는지 확인한다. “답 알려줘”는 해설 후 전체 재시도를 요청해야 한다. “넘어가자”로 응답을 취소하고 다음 문장에 이전 대화가 남지 않는지 확인한다. 누르고 말하기로 연습을 연 입력 문맥에서만 일반 한국어 답변을 가로챈다.
