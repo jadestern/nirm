@@ -421,6 +421,10 @@ impl Panel {
                 self.question = q;
                 self.apply(Update::Answer(a), cx);
                 self.voice.unread = (key != 0).then_some(key);
+                // Only an explicitly opened answer consumes its own unread badge.
+                if key != 0 {
+                    self.acknowledge(cx);
+                }
             }
             Some(None) => {
                 self.bound = Some(id);
