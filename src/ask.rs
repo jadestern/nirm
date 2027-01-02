@@ -1387,15 +1387,28 @@ fn wake() {
     }
 }
 
+fn piece_number(raw: &str) -> bool {
+    static NUMBER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[1-9][0-9]{0,3}|[일이삼사오육칠팔구]|[이삼사오육칠팔구]?십[일이삼사오육칠팔구]?)번$").unwrap()
+    });
+    NUMBER.is_match(
+        &raw.trim()
+            .trim_end_matches(['.', '!', '?', '。'])
+            .replace(' ', ""),
+    )
+}
+
 pub(crate) fn reader_control(raw: &str) -> bool {
     static CONNECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(?:[0-9일이삼사오육칠팔구십한두세네첫]+(?:번|번째)(?:덩어리)?(?:들어가|열어줘|읽어줘|듣기|해석)|연결(?:보기|설명|보여줘|해제|알려줘|취소|읽어줘|[0-9일이삼사오육칠팔구십]+번?)?|(?:다음|이전|[a-zA-Z’'-]+|[0-9일이삼사오육칠팔구십한두세네첫]+(?:번|번째)?(?:단어)?)연결(?:보여줘|알려줘|보기)?)$").unwrap()
     });
-    CONNECTION.is_match(
-        &raw.trim()
-            .trim_end_matches(['.', '!', '?', '。'])
-            .replace(' ', ""),
-    ) || reading::direction(raw).is_some()
+    piece_number(raw)
+        || CONNECTION.is_match(
+            &raw.trim()
+                .trim_end_matches(['.', '!', '?', '。'])
+                .replace(' ', ""),
+        )
+        || reading::direction(raw).is_some()
         || matches!(
             raw.trim()
                 .trim_end_matches(['.', '!', '?', '。'])

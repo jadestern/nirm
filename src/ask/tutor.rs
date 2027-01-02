@@ -197,6 +197,7 @@ impl Panel {
                 | "처음으로"
                 | "학습완료"
         ) || text.contains("들어가")
+            || piece_number(text)
         {
             speech::cancel();
         }
@@ -856,7 +857,7 @@ impl Reader {
                         )
                         .child(div().text_color(rgb(MUTED)).child("›"))
                         .on_click(cx.listener(move |p, _, _, cx| {
-                            p.reader_command(&format!("{}번 들어가", i + 1), cx)
+                            p.reader_command(&format!("{}번", i + 1), cx)
                         })),
                 );
             }
@@ -916,9 +917,9 @@ impl Reader {
             } else if !list(m, "pieces").is_empty() {
                 page = page.child(div().type_style(ink::LABEL).text_color(rgb(MUTED)).child(
                     if deep {
-                        "“1번 들어가”  ·  “뒤로”  ·  “처음으로”"
+                        "“1번”  ·  “뒤로”  ·  “처음으로”"
                     } else {
-                        "어려운 덩어리를 누르거나 “1번 들어가”라고 말하세요."
+                        "덩어리를 누르거나 “1번”, “2번”처럼 번호만 말하세요."
                     },
                 ));
             }
@@ -1275,6 +1276,12 @@ fn reader_link_navigation() {
     assert_eq!(next_link(&[0, 2], Some(0)), Some(2));
     assert_eq!(next_link(&[0, 2], Some(2)), None);
     for command in [
+        "1번",
+        "2 번.",
+        "일 번",
+        "이 번.",
+        "12번",
+        "2번 들어가",
         "helped 연결",
         "이전 연결",
         "다음 연결.",
@@ -1284,7 +1291,14 @@ fn reader_link_navigation() {
     ] {
         assert!(super::reader_control(command));
     }
-    for s in ["이거 연결하지 마", "연결을 설명하는 문장", "내일 연결할까"] {
+    for s in [
+        "이번 주",
+        "2번은 어려워",
+        "0번",
+        "이거 연결하지 마",
+        "연결을 설명하는 문장",
+        "내일 연결할까",
+    ] {
         assert!(!super::reader_control(s));
     }
 }

@@ -124,6 +124,7 @@ impl Panel {
                 {
                     if !self.voice.voiced
                         || !self.voice.narration.replace(' ', "").contains(&cmd)
+                        || super::piece_number(&cmd)
                         || matches!(cmd.as_str(), "정지" | "분석" | "반복" | "다음")
                     {
                         let action = match v["control"].as_str() {
