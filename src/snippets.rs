@@ -235,6 +235,12 @@ fn panel_key(raw: &str) -> Option<String> {
             break;
         }
     }
+    // Keep an explicit spoken correction only if its stem differs at most
+    // at the first syllable. The resolved phrase still requires a live socket.
+    let mut clauses = phrase
+        .split(['.', ',', '。', '，'])
+        .filter(|s| !s.is_empty());
+    phrase = clauses.next()?;
     for ending in [
         "분석해줘",
         "분석해주세요",
@@ -253,6 +259,23 @@ fn panel_key(raw: &str) -> Option<String> {
             phrase = name;
             break;
         }
+    }
+    let stem = |word: &str| {
+        word.trim_end_matches("으로")
+            .chars()
+            .skip(1)
+            .collect::<String>()
+    };
+    let tail = stem(phrase);
+    for correction in clauses {
+        let correction = correction.strip_prefix("아니").unwrap_or(correction);
+        if tail.chars().count() < 2
+            || stem(correction) != tail
+            || !correction.chars().all(char::is_alphanumeric)
+        {
+            return None;
+        }
+        phrase = correction;
     }
     (phrase.chars().all(char::is_alphanumeric) && (2..=50).contains(&phrase.len()))
         .then(|| format!("패널 {phrase}"))
@@ -288,4 +311,13 @@ fn registered_panel_phrases() {
         Some("패널 상변식으로")
     );
     assert_eq!(panel_key("../상변식으로"), None);
+    assert_eq!(
+        panel_key("선택한 텍스트를 창변식으로 분석해 줘. 장변식. 상변식.").as_deref(),
+        Some("패널 상변식")
+    );
+    assert_eq!(
+        panel_key("선택한 텍스트를 상변식으로 분석해 줘. 아니 취소."),
+        None
+    );
+    assert_eq!(panel_key("분석하지 마. 상변식."), None);
 }

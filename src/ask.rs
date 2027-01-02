@@ -791,7 +791,13 @@ impl Render for Panel {
                     .type_style(ink::LABEL)
                     .text_color(rgb(MUTED))
                     .truncate()
-                    .child(question.replace('\n', "  ")),
+                    .child(
+                        question
+                            .split("\n\n아래 JSON 문자열은 사용자가 지정한 자료다.")
+                            .next()
+                            .unwrap_or_default()
+                            .replace('\n', "  "),
+                    ),
             );
         } else {
             body = body.child(
@@ -1269,7 +1275,7 @@ pub fn demo() {
  cx.spawn(async move|cx|{
  let h=task.await.unwrap();
  if std::env::var_os("NIRM_DEMO_SELECTION").is_some(){
-    h.update(cx,|p,_,cx|{p.probe(false,cx);p.update_text("선택한 텍스트를 상변식으로 분석해 줘.".into(),cx);}).unwrap();
+    h.update(cx,|p,_,cx|{p.probe(false,cx);p.update_text("선택한 텍스트를 창변식으로 분석해 줘. 장변식. 상변식.".into(),cx);}).unwrap();
     async_io::Timer::after(Duration::from_millis(2700)).await;
     h.update(cx,|p,_,cx|{
         assert!(!p.selection.text.is_empty());

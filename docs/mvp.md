@@ -409,3 +409,5 @@ python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 �
 ### 포커스 유지 회귀 검사
 
 가상 Wayland와 별도 프로필에서 합성 문장을 직접 드래그한다. NIRM_DEMO_SELECTION=1 target/debug/nirm --demo-ask 는 실제 입력 미리보기와 합성 발화로 패널 단축 문구를 검사한다. 테스트용 ‘패널 상변식으로’ 수신기를 준비하고, 창이 뜨기 전후 niri의 활성 창 ID가 같은지 확인한다. S 요청이 도착하면 선택 영역을 다시 읽어 전 원문과 대조한다. Firefox와 Qt 편집기에서 각각 검증한다. 미리보기 성공을 가짜 선택 문자열로 대체하지 않는다. cargo test --release --locked --bin nirm snippets 로 기존 소켓 호환성과 발화 변형을 확인한다.
+
+등록한 단축 문구의 첫 음절 정정과 부정 문장은 cargo test --release --locked --bin nirm registered_panel_phrases 로 확인한다. NIRM_DEMO_SELECTION의 합성 입력에는 첫 음절 정정 두 건을 포함한다. 가상 마이크와 격리된 원장, 분석 샘플로 독해 창에서 단계 전환과 내부 구조 펼치기, 핵심 문장만 보기를 확인한다.
