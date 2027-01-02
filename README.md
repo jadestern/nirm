@@ -359,6 +359,6 @@ Wayland 질문 패널은 키보드 포커스를 가져오지 않는다. 앱의 �
 
 ### 작업별 모델 선택
 
-`scripts/list-models`로 Codex 기본 모델과 Command Code GOAT 독해 후보, 할인 확인일을 본다. `models.json`을 Rust 빌드와 영어 튜터 시작 시 읽는다. 일반 질문은 90자 이하이고 복잡한 작업 단서가 없으면 Terra, 장문·분석·화면 검토는 Astra를 사용한다. 짧은 독해와 표현 조회도 Terra부터 시작한다. 규칙 기반이므로 짧은 복합 요청을 잘못 분류할 수 있다.
+`scripts/list-models`로 Codex 기본 모델과 Command Code GOAT 독해 후보, 할인 확인일을 본다. `models.json`을 Rust 빌드와 영어 튜터 시작 시 읽는다. 90자 초과, 복잡한 지시, 화면 검토는 높은 난도로 분류한다. 비용을 줄이기 위해 두 등급 모두 기본은 Terra이며 Astra가 필요하면 NIRM_CODEX_LARGE_MODEL=gpt-6.3-astra로 명시한다. 짧은 독해와 표현 조회도 Terra부터 시작한다. 규칙 기반이므로 짧은 복합 요청을 잘못 분류할 수 있다.
 
 프로세스를 시작할 때 `NIRM_CODEX_SMALL_MODEL`, `NIRM_CODEX_LARGE_MODEL`로 등급별 모델을 바꾸거나 `NIRM_CODEX_MODEL`로 모든 Codex 요청을 고정한다. 변수를 해제하고 다시 시작하면 자동 선택으로 돌아간다. Claude 전환과 음성 모델은 별개다. GOAT는 영어 튜터의 명시적 선택에만 사용한다. 화면과 일반 질문은 자동 전달하지 않는다.
