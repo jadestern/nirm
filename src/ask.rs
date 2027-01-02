@@ -12,6 +12,7 @@ mod reading;
 mod screen;
 pub(crate) mod speech;
 mod threads;
+mod weather;
 use agent::Update;
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
