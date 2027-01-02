@@ -404,3 +404,4 @@ STT_NO_USAGE=1 환경에서 cargo test --locked --release --bin nirm 및 cargo t
 ### 선택 입력과 패널 옆 상태 표시
 
 python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 변경, 명시적 복사 대상과 이미지 대체 경로를 확인한다. STT_NO_USAGE=1 cargo test --release --locked --bin nirm 으로 비영어 요청의 문맥 첨부와 제외를 검증한다. 선택 내용은 명령 분류 후에만 자료로 붙인다. 격리된 가상 Wayland에서 NIRM_DEMO_ACTIVITY=1 NIRM_DEMO_DOCK=1 target/debug/nirm --demo-ask 로 상태 목록, 선택 미리보기 및 입력 영역을 확인한다. 본문과 상태 목록은 별도 입력 영역을 사용한다.
+작업 표시에는 활성 항목의 아이콘과 경과 시간 또는 건수만 남긴다. 비활성 항목과 빈 표시 영역은 그리지 않는다.

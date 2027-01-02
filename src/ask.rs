@@ -630,7 +630,7 @@ impl Render for Panel {
             dock.width().min(width)
         };
         if count > 0 {
-            let dh = if side { 11. + 43. * count as f32 } else { 42. };
+            let dh = if side { 5. + 37. * count as f32 } else { 42. };
             let x = if side {
                 left + px(width + 10.)
             } else {

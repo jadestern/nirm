@@ -1,9 +1,7 @@
+use crate::ink::Ink;
 // The compact surface is deliberately outside Panel. No audio lease or keyboard focus.
 use super::threads::{HUB, Hub};
-use crate::{
-    app::Event,
-    ink::{self, Ink},
-};
+use crate::{app::Event, ink};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions},
     prelude::*,
@@ -12,40 +10,35 @@ use gpui::{
 
 #[derive(Default, PartialEq, Clone, Debug)]
 pub(crate) struct Summary {
-    running: Option<(String, String)>,
+    running: Option<String>,
     held: Option<String>,
     waiting: usize,
     unread: usize,
+    elapsed: String,
     latest: Option<(String, u64)>,
     warning: bool,
 }
 impl Summary {
     fn collect(h: &Hub) -> Self {
         let mut s = Self::default();
-        let mut count = 0;
+
         for c in &h.chats {
             if c.viewing {
                 continue;
             }
             if !c.pending.is_empty() {
-                count += 1;
                 s.waiting += c.pending.len() - 1;
                 if s.running.is_none() || c.waiting.is_some() || (!s.warning && c.id == h.active) {
-                    let label = if c.waiting.is_some() {
-                        "승인 대기"
-                    } else if c.progress.since() >= 30 {
-                        "응답 대기"
-                    } else {
-                        "진행 중"
-                    };
+                    s.elapsed = c.progress.time();
                     s.warning = c.waiting.is_some();
-                    s.running = Some((c.id.clone(), format!("{label}  {}", c.progress.time())));
+                    s.running = Some(c.id.clone());
                 }
             }
             if !c.ledger.held.is_empty() {
                 s.held.get_or_insert(c.id.clone());
                 s.waiting += c.ledger.held.len();
             }
+
             s.unread += c.ledger.unread.len();
             if let Some((key, _, _)) = c.ledger.unread.back()
                 && s.latest.as_ref().is_none_or(|(_, k)| key > k)
@@ -53,28 +46,29 @@ impl Summary {
                 s.latest = Some((c.id.clone(), *key));
             }
         }
-        if count > 1
-            && let Some((_, label)) = &mut s.running
-        {
-            *label = format!("진행 {count}건");
-        }
         s
     }
-    fn actions(&self) -> Vec<(String, String, u64)> {
+    fn actions(&self) -> Vec<(Mark, String, u64)> {
         let mut items = vec![];
-        if let Some((id, label)) = &self.running {
-            items.push((label.clone(), id.clone(), 0))
+        if let Some(id) = &self.running {
+            items.push((Mark::Running, id.clone(), 0))
         }
         if self.waiting > 0
-            && let Some(id) = self.held.as_ref().or(self.running.as_ref().map(|r| &r.0))
+            && let Some(id) = self.held.as_ref().or(self.running.as_ref())
         {
-            items.push((format!("대기 {}", self.waiting), id.clone(), 0));
+            items.push((Mark::Waiting, id.clone(), 0))
         }
         if let Some((id, key)) = &self.latest {
-            items.push((format!("미확인 {}", self.unread), id.clone(), *key));
+            items.push((Mark::Unread, id.clone(), *key))
         }
         items
     }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Running,
+    Waiting,
+    Unread,
 }
 pub(crate) struct Badge {
     state: Summary,
@@ -149,18 +143,18 @@ impl Badge {
             .ok();
     }
 }
-pub(super) const SIDE: f32 = 166.;
+pub(super) const SIDE: f32 = 122.;
 pub(super) const STRIP: f32 = 52.;
 pub(super) static EVENTS: std::sync::OnceLock<async_channel::Sender<Event>> =
     std::sync::OnceLock::new();
 
-fn glyph(kind: usize, tint: u32) -> impl IntoElement {
+fn glyph(kind: Mark, tint: u32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, win, _| {
             let mut path = PathBuilder::stroke(px(1.65));
             let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
-            if kind == 2 {
+            if kind == Mark::Unread {
                 path.move_to(at(2., 14.));
                 path.line_to(at(2., 5.));
                 path.curve_to(at(5., 2.), at(2., 2.));
@@ -186,7 +180,7 @@ fn glyph(kind: usize, tint: u32) -> impl IntoElement {
                         path.line_to(p)
                     }
                 }
-                if kind == 1 {
+                if kind == Mark::Waiting {
                     path.move_to(at(10., 5.));
                     path.line_to(at(10., 10.));
                     path.line_to(at(14., 12.));
@@ -212,10 +206,8 @@ impl Summary {
             "미확인열기" | "미확인답변" | "미확인답변열어줘" | "미확인답변보여줘" => {
                 s.latest
             }
-            "진행중열기" | "진행중인작업보여줘" => s.running.map(|r| (r.0, 0)),
-            "대기열기" | "대기요청보여줘" => {
-                s.held.or_else(|| s.running.map(|r| r.0)).map(|id| (id, 0))
-            }
+            "진행중열기" | "진행중인작업보여줘" => s.running.map(|id| (id, 0)),
+            "대기열기" | "대기요청보여줘" => s.held.or(s.running).map(|id| (id, 0)),
             _ => return false,
         };
         if let Some((id, key)) = target
@@ -234,9 +226,29 @@ impl Summary {
         self.actions().len()
     }
     pub(super) fn width(&self) -> f32 {
-        18. + if self.running.is_some() { 160. } else { 0. }
-            + if self.waiting > 0 { 92. } else { 0. }
-            + if self.latest.is_some() { 106. } else { 0. }
+        if self.count() == 0 {
+            0.
+        } else {
+            12. + self
+                .actions()
+                .into_iter()
+                .map(|(kind, _, _)| self.cell_width(kind) + 1.)
+                .sum::<f32>()
+        }
+    }
+    fn value(&self, kind: Mark) -> String {
+        match kind {
+            Mark::Running => self.elapsed.clone(),
+            Mark::Waiting => self.waiting.to_string(),
+            Mark::Unread => self.unread.to_string(),
+        }
+    }
+    fn cell_width(&self, kind: Mark) -> f32 {
+        50. + self
+            .value(kind)
+            .chars()
+            .map(|c| if c.is_ascii() { 8. } else { 13. })
+            .sum::<f32>()
     }
     pub(super) fn dock(
         &self,
@@ -252,65 +264,49 @@ impl Summary {
             .border_1()
             .border_color(rgb(ink::EDGE))
             .bg(rgb(ink::PANEL))
-            .type_style(ink::LABEL)
-            .when(side, |d| d.flex_col().p(px(5.)).rounded(px(17.)))
-            .when(!side, |d| d.h(px(42.)).rounded_full());
-        let compact = !side && width < self.width() - 10.;
-        for (i, (label, id, key)) in self.actions().into_iter().enumerate() {
-            let kind = if key != 0 {
-                2
-            } else if i == 0 && self.running.is_some() {
-                0
-            } else {
-                1
-            };
+            .rounded(px(if side { 17. } else { 21. }))
+            .when(side, |d| d.flex_col().h(px(5. + 37. * self.count() as f32)))
+            .when(!side, |d| d.h(px(42.)));
+        for (i, (kind, id, key)) in self.actions().into_iter().enumerate() {
             let tint = match kind {
-                0 if self.warning => ink::WARNING,
-                0 => ink::MINT,
-                1 => 0xf1c484,
-                _ => 0xb9afff,
+                Mark::Running if self.warning => ink::WARNING,
+                Mark::Running => ink::MINT,
+                Mark::Waiting => 0xf1c484,
+                Mark::Unread => 0xb9afff,
             };
             if i != 0 {
                 row = row.child(
                     div()
                         .bg(rgb(ink::EDGE))
-                        .when(side, |d| d.w(px(width - 36.)).h(px(1.)))
+                        .when(side, |d| d.w(px(width - 26.)).h(px(1.)))
                         .when(!side, |d| d.w(px(1.)).h(px(16.))),
                 );
             }
             let tx = tx.cloned();
-            let (title, value) = label
-                .split_once("  ")
-                .or_else(|| label.rsplit_once(' '))
-                .unwrap_or((&label, ""));
-            let title = if (compact || value.chars().count() > 5) && kind == 0 && !self.warning {
-                "진행"
-            } else {
-                title
-            };
-            let value = if compact && kind == 0 { "" } else { value };
             row = row.child(
                 div()
                     .id(("activity", i))
                     .flex()
                     .items_center()
-                    .gap(px(if compact { 4. } else { 7. }))
-                    .px(px(if compact { 5. } else { 10. }))
-                    .h(px(if side { 42. } else { 32. }))
-                    .when(side, |d| d.w_full().rounded(px(12.)))
-                    .when(!side, |d| d.rounded_full())
-                    .text_color(rgb(ink::TEXT))
+                    .gap(px(6.))
+                    .h(px(36.))
+                    .w(px(if side {
+                        width - 8.
+                    } else {
+                        self.cell_width(kind)
+                    }))
+                    .when(side, |d| d.justify_between().px(px(10.)))
+                    .when(!side, |d| d.justify_center())
+                    .rounded(px(if side { 13. } else { 18. }))
                     .when(tx.is_some(), |d| {
                         d.cursor_pointer().hover(|s| s.bg(rgb(ink::EDGE)))
                     })
                     .child(glyph(kind, tint))
-                    .child(title.to_string())
-                    .when(side, |d| d.child(div().flex_1()))
                     .child(
                         div()
                             .type_style(ink::TIME)
                             .text_color(rgb(tint))
-                            .child(value.to_owned()),
+                            .child(self.value(kind)),
                     )
                     .on_click(move |_, _, _| {
                         if let Some(tx) = &tx {
@@ -344,8 +340,8 @@ fn compact_surface_never_submits_or_exposes_content() {
     assert_eq!(
         s.actions(),
         vec![
-            ("대기 1".into(), id.clone(), 0),
-            ("미확인 1".into(), id.clone(), 7)
+            (Mark::Waiting, id.clone(), 0),
+            (Mark::Unread, id.clone(), 7)
         ]
     );
     let c = h.current();
@@ -355,4 +351,11 @@ fn compact_surface_never_submits_or_exposes_content() {
     assert_eq!(s.actions()[0].1, id);
     assert!(!format!("{s:?}").contains("secret"));
     assert_eq!(s.actions().len(), 2);
+    assert_eq!(s.value(Mark::Unread), "1");
+    h.current().ledger.unread.clear();
+    let only = Summary::collect(&h);
+    assert_eq!(only.value(Mark::Running), "0초");
+    assert_eq!(only.actions()[0].0, Mark::Running);
+    h.current().pending.clear();
+    assert_eq!(Summary::collect(&h).width(), 0.);
 }
