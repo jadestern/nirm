@@ -382,3 +382,5 @@ Vertex 설정 시 동일 문장으로 정상 응답과 gcloud 없는 PATH를 비
 공개 Rust STT 플러그인에서 start 요청에 `"levels":true`를 지정하면 96ms마다 세 프레임 중 최대 RMS를 level 이벤트로 받는다. 기본값은 꺼짐이며 발화 분할은 그대로다. 합성 검사는 `STT_NO_USAGE=1 cargo test --locked --release --test pcm -- --ignored --test-threads=1`로 실행한다.
 
 날씨는 기상청 날씨누리 지역 코드 API와 관측·예보 HTML 응답을 사용한다. cargo test --locked --release --bin nirm ask::weather 로 지역 선택을, cargo test --locked --release --bin nirm live_weather -- --ignored --nocapture 로 가산동 실조회와 캐시를 확인한다. 날짜 경계나 관측 지연으로 자료가 오래되면 웹 검색으로 전환한다.
+
+작업 내역은 셸 래퍼, 폴더 이동과 연결 명령을 분리해 알려진 작업을 최대 3개까지 표시합니다. 알 수 없는 명령은 일반 표시로 남기고 인수와 출력은 감춥니다. 완료 이벤트에 상세 정보가 없어도 처음 표시한 작업 이름을 유지합니다. 검사는 `cargo test --locked --release --bin nirm ask::`로 실행합니다.

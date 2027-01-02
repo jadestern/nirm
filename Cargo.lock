@@ -3741,6 +3741,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "shlex",
  "similar",
  "tempfile",
  "tokenizers",

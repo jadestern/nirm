@@ -110,7 +110,9 @@ impl Progress {
                     if !detail.is_empty() {
                         step.detail = detail;
                     }
-                    step.label = label;
+                    if label != "터미널 실행" {
+                        step.label = label;
+                    }
                     step.done = done;
                     step.failed = failed;
                     return;
@@ -216,4 +218,22 @@ mod tests {
         p.finish();
         assert!(p.preview.is_empty() && p.note.is_empty());
     }
+}
+
+#[test]
+fn completion_without_description_preserves_label() {
+    let mut p = Progress::default();
+    for (label, detail, done) in [("파일 읽기", "cat …", false), ("터미널 실행", "", true)]
+    {
+        p.apply(Event::Tool {
+            id: "t".into(),
+            label,
+            detail: detail.into(),
+            done,
+            failed: false,
+        });
+    }
+    assert_eq!(p.steps[0].label, "파일 읽기");
+    assert_eq!(p.steps[0].detail, "cat …");
+    assert!(p.steps[0].done);
 }
