@@ -953,9 +953,18 @@ impl Reader {
             }
             if deep {
                 page = page.child(
-                    row()
-                        .child(piece_badge(m, "parent_form", "parent_role"))
-                        .child(div().type_style(ink::QUESTION).child(string(m, "parent"))),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .child(row().child(piece_badge(m, "parent_form", "parent_role")))
+                        .child(
+                            div()
+                                .w_full()
+                                .type_style(ink::QUESTION)
+                                .child(string(m, "parent")),
+                        ),
                 );
                 if !string(m, "parent_gloss").is_empty() {
                     page = page.child(div().text_color(rgb(MINT)).child(string(m, "parent_gloss")));
