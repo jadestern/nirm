@@ -648,7 +648,7 @@ impl Reader {
             } else if !string(m, "status").is_empty() {
                 string(m, "status")
             } else if selected.is_none() {
-                "“1번” 발음과 뜻  ·  “1번 알아요” 뜻 숨기기".to_owned()
+                "“1번” 발음과 뜻  ·  “1번 3번 알아요” 뜻 숨기기".to_owned()
             } else {
                 String::new()
             };
@@ -1484,6 +1484,8 @@ fn reader_link_navigation() {
         "2번 들어가",
         "해석",
         "2번 알아요.",
+        "1번 3번 5번 알아요",
+        "일 번, 삼 번, 오 번 다시 표시.",
         "이 번 다시 표시",
         "이 뜻 알아요.",
         "세 번째 단어 알아요",
@@ -1507,6 +1509,8 @@ fn reader_link_navigation() {
         "내일 연결할까",
         "나는 이 뜻 알아요",
         "세 번째 단어 몰라요",
+        "1번 3번 말고 5번 알아요",
+        "1번 3번 알아요 취소",
     ] {
         assert!(!super::reader_control(s));
     }

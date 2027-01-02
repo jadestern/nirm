@@ -442,3 +442,5 @@ python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 �
 reader_link_navigation에서 독해 중 음성 어휘 명령과 일반 발화를 구분한다. 영어 튜터 test_spoken_feedback, test_feedback_persists_by_sense, test_short_phrase로 중복 단어, 저장 및 취소, 짧은 구의 즉시 해석을 확인한다.
 
 reader_triggers_are_explicit와 reader_link_navigation으로 “해석” 호출과 “2번 알아요”, “이 번 다시 표시” 명령을 확인한다. test_hint_numbers에서 관사 제외, 번호 유지와 같은 번호 복구, 문장 보기 및 구문 분석에서 “해석”의 동작을 구분한다.
+
+reader_link_navigation에서 여러 번호와 쉼표, 부정·취소 문장을 구별한다. 영어 튜터 test_batch_feedback에서 일괄 저장, 복원, 중복과 잘못된 번호를 확인한다.
