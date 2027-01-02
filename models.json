@@ -10,8 +10,7 @@
       "deepseek/deepseek-v4-flash": "off_peak",
       "deepseek/deepseek-v4-flash-vision-exp": "off_peak",
       "deepseek/deepseek-v4-pro": "off_peak",
-      "minimaxai/minimax-m3": "promo_50",
-      "deepseek/deepseek-v4.1-flash-ultrafast": "speed"
+      "minimaxai/minimax-m3": "promo_50"
     }
   },
   "limits": {"chat": 90, "outline": 36, "lookup": 60, "candidates": 60, "detail": 0, "screen": 0, "repair": 0},
