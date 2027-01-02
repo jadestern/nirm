@@ -112,6 +112,7 @@ struct Request {
     glossary: bool,
     wait_for_silence: bool,
     live: bool,
+    levels: bool,
     draft: bool,
     data: String,
 }
@@ -123,6 +124,7 @@ struct Capture {
     single: bool,
     draft: bool,
     live: bool,
+    levels: bool,
     finished: bool,
     closed: bool,
     deadline: Option<Instant>,
@@ -224,6 +226,7 @@ impl Worker {
         c.guard = r.wait_for_silence;
         c.from_mic = r.source == "mic";
         c.draft = self.private && r.draft && !c.single;
+        c.levels = r.levels;
         c.live = c.draft && r.live;
         if !self.private {
             usage::hit(if c.from_mic {
@@ -449,7 +452,7 @@ impl Worker {
                     c.quiet += 1
                 }
             }
-            if c.live && !finish {
+            if (c.live || c.levels) && !finish {
                 c.peak = c
                     .peak
                     .max((frame.iter().map(|x| x * x).sum::<f32>() / 512.).sqrt());
@@ -457,7 +460,7 @@ impl Worker {
                     emit(json!({"kind":"level","epoch":epoch,"rms":c.peak}))?;
                     c.peak = 0.;
                 }
-                if c.settle > 0 && !c.active {
+                if c.live && c.settle > 0 && !c.active {
                     let frames = if c.index >= c.settle {
                         c.settle = 0;
                         47

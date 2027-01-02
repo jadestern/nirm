@@ -77,3 +77,26 @@ fn private_live_silence_never_produces_text() {
         ]
     );
 }
+
+#[test]
+#[ignore = "requires offline Nano and ONNX Runtime"]
+fn public_levels_are_opt_in() {
+    let commands = [
+        json!({"op":"start","source":"pcm","mode":"continuous","epoch":1}),
+        silence(1, 3),
+        json!({"op":"stop","epoch":1}),
+        json!({"op":"start","source":"pcm","mode":"continuous","epoch":2,"levels":true}),
+        json!({"op":"audio","epoch":2,"data":STANDARD.encode([0u8,8].repeat(1536))}),
+        json!({"op":"stop","epoch":2}),
+    ];
+    assert_eq!(
+        exchange("--plugin", &commands),
+        vec![
+            json!({"kind":"listening","epoch":1}),
+            json!({"kind":"stopped","epoch":1}),
+            json!({"kind":"listening","epoch":2}),
+            json!({"kind":"level","epoch":2,"rms":0.0625}),
+            json!({"kind":"stopped","epoch":2}),
+        ]
+    );
+}

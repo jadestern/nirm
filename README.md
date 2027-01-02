@@ -315,3 +315,5 @@ Codex에서 “화면 안내 시작, 알림을 끄고 싶어”라고 말하면 
 ### 외부 음성 단축 문구
 
 누르고 말하기를 끝낼 때 기존 고정 문구가 우선합니다. 원문 모드는 제외합니다. 별도 소비자가 $XDG_RUNTIME_DIR/nirm-actions/호출어 유닉스 데이터그램 소켓을 열면 정확히 일치할 때만 1 한 바이트를 전달합니다. 소비자가 없으면 평소처럼 입력합니다. cargo test --release --locked snippets 로 검사합니다.
+
+공개 Rust STT 플러그인에서 start 요청에 `"levels":true`를 지정하면 96ms마다 세 프레임 중 최대 RMS를 level 이벤트로 받는다. 기본값은 꺼짐이며 발화 분할은 그대로다. 합성 검사는 `STT_NO_USAGE=1 cargo test --locked --release --test pcm -- --ignored --test-threads=1`로 실행한다.
