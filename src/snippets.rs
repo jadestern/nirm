@@ -174,6 +174,9 @@ pub fn signal(raw: &str) -> bool {
 }
 
 fn signal_in(dir: &std::path::Path, raw: &str) -> bool {
+    send_in(dir, raw, b"1")
+}
+fn send_in(dir: &std::path::Path, raw: &str, source: &[u8]) -> bool {
     use std::os::unix::net::UnixDatagram;
     let name = key(raw);
     if !(2..=60).contains(&name.len())
@@ -185,7 +188,7 @@ fn signal_in(dir: &std::path::Path, raw: &str) -> bool {
     UnixDatagram::unbound()
         .and_then(|socket| {
             socket.set_nonblocking(true)?;
-            socket.send_to(b"1", dir.join(name))
+            socket.send_to(source, dir.join(name))
         })
         .is_ok()
 }
@@ -205,4 +208,84 @@ fn exact_local_phrase() {
     assert_eq!(data[0], b'1');
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+// Panel consumers opt in with a separate socket. Only the source selector is sent.
+// Never route a quote, a selected passage, or an approval as a shortcut.
+fn panel_key(raw: &str) -> Option<String> {
+    if text::warning(raw) || raw.len() > 512 {
+        return None;
+    }
+    let compact = raw.split_whitespace().collect::<String>();
+    let mut phrase = compact.trim_end_matches(['.', '!', '?', '。']);
+    for tag in [
+        "선택한텍스트",
+        "선택한문장",
+        "선택한부분",
+        "선택영역",
+        "선택한글",
+        "복사한내용",
+        "이거",
+        "이걸",
+    ] {
+        if let Some((before, tail)) = phrase.rsplit_once(tag)
+            && (before.is_empty() || before.ends_with(['.', ',', '。']))
+        {
+            phrase = tail.trim_start_matches(['을', '를', '.', ',', '。', '，']);
+            break;
+        }
+    }
+    for ending in [
+        "분석해줘",
+        "분석해주세요",
+        "분석하기",
+        "분석기를",
+        "분석해",
+        "분석",
+        "해줘",
+        "해주세요",
+        "해석해줘",
+        "읽어줘",
+    ] {
+        if let Some(name) = phrase.strip_suffix(ending)
+            && name.ends_with("로")
+        {
+            phrase = name;
+            break;
+        }
+    }
+    (phrase.chars().all(char::is_alphanumeric) && (2..=50).contains(&phrase.len()))
+        .then(|| format!("패널 {phrase}"))
+}
+pub fn panel_action(raw: &str, source: u8) -> bool {
+    let Some(name) = panel_key(raw) else {
+        return false;
+    };
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return false;
+    };
+    send_in(
+        &std::path::Path::new(&root).join("nirm-actions"),
+        &name,
+        &[source],
+    )
+}
+#[test]
+fn registered_panel_phrases() {
+    for q in [
+        "상변식으로",
+        "선택한 텍스트를 상변식으로 분석해 줘.",
+        "簡単한 텍스트. 선택한 텍스트. 상변식으로 분석기를.",
+    ] {
+        assert_eq!(panel_key(q).as_deref(), Some("패널 상변식으로"));
+    }
+    assert_eq!(
+        panel_key("이걸 한글로 해석해 줘").as_deref(),
+        Some("패널 한글로")
+    );
+    assert_ne!(
+        panel_key("상변식으로 하지 마").as_deref(),
+        Some("패널 상변식으로")
+    );
+    assert_eq!(panel_key("../상변식으로"), None);
 }

@@ -66,6 +66,7 @@ pub struct Panel {
     phase: Phase,
     draft: String,
     selection: selection::Selection,
+    handed_off: bool,
     prompt: String,
     bullets: Option<bool>,
     scroll: ScrollHandle,
@@ -92,7 +93,9 @@ impl Panel {
                 namespace: "nirm-ask".into(),
                 anchor: Anchor::BOTTOM,
                 margin: Some((px(0.), px(0.), px(ink::BOTTOM - ink::TRAVEL), px(0.))),
-                keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                // OnDemand makes niri report no focused window. Retain the source
+                // app's selection and keep the normal window privacy checks.
+                keyboard_interactivity: KeyboardInteractivity::None,
                 ..Default::default()
             })
         } else {
@@ -129,6 +132,7 @@ impl Panel {
                         changed: Instant::now(),
                         draft: String::new(),
                         selection: Default::default(),
+                        handed_off: false,
                         prompt: String::new(),
                         bullets: None,
                         scroll: ScrollHandle::new(),
@@ -181,7 +185,8 @@ impl Panel {
         }
     }
     pub fn expired(&self) -> bool {
-        self.closing()
+        self.handed_off
+            || self.closing()
             || !matches!(
                 self.phase,
                 Phase::Listening
@@ -278,6 +283,26 @@ impl Panel {
             }
         }
     }
+    fn try_shortcut(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selection.omitted || self.handed_off {
+            return false;
+        }
+        let source = if self.selection.clipboard {
+            b'C'
+        } else if !self.selection.text.is_empty() {
+            b'S'
+        } else {
+            b'1'
+        };
+        if !crate::snippets::panel_action(&self.question, source) {
+            return false;
+        }
+        self.selection.clear();
+        self.handed_off = true;
+        self.voice.paused = true;
+        self.apply(Update::Answer("단축 문구로 전달했습니다.".into()), cx);
+        true
+    }
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.closing() {
             return;
@@ -300,6 +325,9 @@ impl Panel {
             }
         }
         if self.await_input(cx) {
+            return;
+        }
+        if self.try_shortcut(cx) {
             return;
         }
         if let Some(last) = self.previous.take()
@@ -1240,6 +1268,18 @@ pub fn demo() {
  let task=Panel::open(cx);
  cx.spawn(async move|cx|{
  let h=task.await.unwrap();
+ if std::env::var_os("NIRM_DEMO_SELECTION").is_some(){
+    h.update(cx,|p,_,cx|{p.probe(false,cx);p.update_text("선택한 텍스트를 상변식으로 분석해 줘.".into(),cx);}).unwrap();
+    async_io::Timer::after(Duration::from_millis(2700)).await;
+    h.update(cx,|p,_,cx|{
+        assert!(!p.selection.text.is_empty());
+        eprintln!("preview chars {}",p.selection.text.chars().count());
+        assert!(p.try_shortcut(cx));
+    }).unwrap();
+    async_io::Timer::after(Duration::from_millis(400)).await;
+    cx.update(|cx|cx.quit());
+    return
+ }
  for frame in 0..5 {
  h.update(cx,|v,_,cx|match frame {
  0=>{v.selection.text="We agreed to review the design and share the changes by Friday.".into();v.update_text("이거 요약해 줘.".into(),cx)},

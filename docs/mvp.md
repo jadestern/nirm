@@ -405,3 +405,7 @@ STT_NO_USAGE=1 환경에서 cargo test --locked --release --bin nirm 및 cargo t
 
 python tests/test_input.py 로 선택 우선순위, 민감 정보 차단, 창 변경, 명시적 복사 대상과 이미지 대체 경로를 확인한다. STT_NO_USAGE=1 cargo test --release --locked --bin nirm 으로 비영어 요청의 문맥 첨부와 제외를 검증한다. 선택 내용은 명령 분류 후에만 자료로 붙인다. 격리된 가상 Wayland에서 NIRM_DEMO_ACTIVITY=1 NIRM_DEMO_DOCK=1 target/debug/nirm --demo-ask 로 상태 목록, 선택 미리보기 및 입력 영역을 확인한다. 본문과 상태 목록은 별도 입력 영역을 사용한다.
 작업 표시에는 활성 항목의 아이콘과 경과 시간 또는 건수만 남긴다. 비활성 항목과 빈 표시 영역은 그리지 않는다.
+
+### 포커스 유지 회귀 검사
+
+가상 Wayland와 별도 프로필에서 합성 문장을 직접 드래그한다. NIRM_DEMO_SELECTION=1 target/debug/nirm --demo-ask 는 실제 입력 미리보기와 합성 발화로 패널 단축 문구를 검사한다. 테스트용 ‘패널 상변식으로’ 수신기를 준비하고, 창이 뜨기 전후 niri의 활성 창 ID가 같은지 확인한다. S 요청이 도착하면 선택 영역을 다시 읽어 전 원문과 대조한다. Firefox와 Qt 편집기에서 각각 검증한다. 미리보기 성공을 가짜 선택 문자열로 대체하지 않는다. cargo test --release --locked --bin nirm snippets 로 기존 소켓 호환성과 발화 변형을 확인한다.
