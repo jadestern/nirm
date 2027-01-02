@@ -267,16 +267,24 @@ impl Server {
             )
         };
         let mut prompt = prompt;
-        if !self.screen {
-            if let Some(data) = super::weather::for_prompt(question) {
-                prompt.push_str(&format!("\n기기 제공 기상청 자료(참고값)\n{data}"));
-            }
+        if !self.screen
+            && let Some(data) = super::weather::for_prompt(question)
+        {
+            prompt.push_str(&format!("\n기기 제공 기상청 자료(참고값)\n{data}"));
         }
         let mut input = vec![json!({"type":"text","text":prompt})];
         if !review && let Some(image) = &sink.image {
             input.push(json!({"type":"image","url":format!("data:image/jpeg;base64,{image}")}));
         }
         let mut params = json!({"threadId":self.thread_id,"input":input});
+        let task = if self.screen || sink.image.is_some() {
+            "screen"
+        } else {
+            "chat"
+        };
+        let (model, reason) = super::models::select(task, question);
+        params["model"] = json!(model);
+        let sent = Instant::now();
         if sink.image.is_some() {
             if review {
                 params["effort"] = json!("low");
@@ -320,6 +328,10 @@ impl Server {
                 Some("turn/completed") if p["turn"]["id"] == id => {
                     self.turn = None;
                     ensure!(p["turn"]["status"] == "completed", "turn failed");
+                    eprintln!(
+                        "codex task={task} model={model} reason={reason} ms={}",
+                        sent.elapsed().as_millis()
+                    );
                     let text = answer.context("missing answer")?;
                     return Ok(if sink.image.is_some() {
                         guide_answer(text)

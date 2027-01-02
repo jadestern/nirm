@@ -166,31 +166,6 @@ pub(super) fn lookup(q: &str) -> Option<String> {
     Some(data)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn routing() {
-        assert_eq!(zone("서울 금천구 날씨").unwrap().1, "1154500000");
-        assert_eq!(zone("가산동 금천구").unwrap().1, "1154551000");
-        assert!(zone("중구").is_none());
-        assert_eq!(zone("서울 중구").unwrap().1, "1114000000");
-        assert!(lookup("날씨 API 바꿔줘").is_none());
-        assert!(parse("오류", "", &jiff::Zoned::now()).is_none());
-    }
-    #[test]
-    #[ignore]
-    fn live_weather() {
-        let q = "가산동 금천구 날씨";
-        let t = Instant::now();
-        let a = lookup(q).unwrap();
-        println!("{a} {:?}", t.elapsed());
-        let t = Instant::now();
-        assert_eq!(lookup(q).unwrap(), a);
-        println!("cached {:?}", t.elapsed());
-    }
-}
-
 pub(super) fn for_prompt(prompt: &str) -> Option<String> {
     let Some((history, current)) = prompt.rsplit_once("\n현재 사용자 요청\n") else {
         return lookup(prompt);
@@ -216,4 +191,29 @@ pub(super) fn for_prompt(prompt: &str) -> Option<String> {
         return lookup(&format!("{current} 날씨"));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn routing() {
+        assert_eq!(zone("서울 금천구 날씨").unwrap().1, "1154500000");
+        assert_eq!(zone("가산동 금천구").unwrap().1, "1154551000");
+        assert!(zone("중구").is_none());
+        assert_eq!(zone("서울 중구").unwrap().1, "1114000000");
+        assert!(lookup("날씨 API 바꿔줘").is_none());
+        assert!(parse("오류", "", &jiff::Zoned::now()).is_none());
+    }
+    #[test]
+    #[ignore]
+    fn live_weather() {
+        let q = "가산동 금천구 날씨";
+        let t = Instant::now();
+        let a = lookup(q).unwrap();
+        println!("{a} {:?}", t.elapsed());
+        let t = Instant::now();
+        assert_eq!(lookup(q).unwrap(), a);
+        println!("cached {:?}", t.elapsed());
+    }
 }

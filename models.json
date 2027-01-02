@@ -1,0 +1,19 @@
+{
+  "small": "gpt-6.1-terra",
+  "large": "gpt-6.3-astra",
+  "goat": {
+    "source": "https://commandcode.ai/docs/plans/goat",
+    "checked": "2027-01-02",
+    "models": {
+      "deepseek/deepseek-v4.1-flash-fast": "off_peak",
+      "deepseek/deepseek-v4.1-flash": "off_peak",
+      "deepseek/deepseek-v4-flash": "off_peak",
+      "deepseek/deepseek-v4-flash-vision-exp": "off_peak",
+      "deepseek/deepseek-v4-pro": "off_peak",
+      "minimaxai/minimax-m3": "promo_50",
+      "deepseek/deepseek-v4.1-flash-ultrafast": "speed"
+    }
+  },
+  "limits": {"chat": 90, "outline": 36, "lookup": 60, "candidates": 60, "detail": 0, "screen": 0, "repair": 0},
+  "complex": ["분석", "비교", "설계", "구현", "검토", "수정", "조사", "원인", "전략", "증명", "디버그", "계획", "analyze", "compare", "implement", "debug", "design", "review", "research", "prove"]
+}

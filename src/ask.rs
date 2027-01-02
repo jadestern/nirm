@@ -7,6 +7,7 @@ pub(crate) use badge::Badge;
 mod codex;
 mod garden;
 mod inline;
+mod models;
 mod motion;
 mod presentation;
 mod progress;
@@ -412,9 +413,7 @@ impl Panel {
     }
     pub fn reopen(&mut self, id: String, key: u64, run: bool, cx: &mut Context<Self>) {
         let selected = HUB.with_borrow_mut(|h| {
-            let Some(c) = h.chats.iter_mut().find(|c| c.id == id) else {
-                return None;
-            };
+            let c = h.chats.iter_mut().find(|c| c.id == id)?;
             let mut answer = None;
             if run {
                 if !c.restart_queue(key) {

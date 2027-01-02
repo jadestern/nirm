@@ -1,0 +1,18 @@
+#!/usr/bin/python3
+"""Print the routing catalog without contacting providers or reading credentials."""
+import json
+from pathlib import Path
+
+policy = json.loads((Path(__file__).resolve().parents[1] / "models.json").read_text())
+for tier in ("small", "large"):
+    print("Codex", tier, policy[tier])
+goat = policy["goat"]
+print("Command Code GOAT · 독해 선택 후보 ·", goat["checked"], "기준")
+labels = {
+    "off_peak": "비혼잡 시간 50% 할인",
+    "promo_50": "프로모션 50% 할인",
+    "speed": "속도 비교용 · 할인 미확인",
+}
+for model, deal in goat["models"].items():
+    print(f"  {model:40} {labels[deal]}")
+print("혼잡 시간은 월~금 UTC 01–04, 06–10시입니다.", goat["source"])
